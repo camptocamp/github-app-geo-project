@@ -227,6 +227,11 @@ RUN mkdir -p /prometheus-metrics \
 
 ENV C2C__TOOLS__LOGGING__APPLICATION_MODULE=github_app_geo_project
 
+# Run as the www-data user instead of root (Trivy DS-0002). The writable locations
+# used at runtime (`/var/www` home, `/opt/pyenv`, `/opt/fnm`, `/prometheus-metrics`)
+# are already owned by 33:33 or world-writable.
+USER www-data
+
 # Do the lint, used by the tests
 FROM base AS tests
 
