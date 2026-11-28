@@ -15,6 +15,9 @@ build: ## Build the acceptences test application Docker image
 .PHONY: run
 run: ## Run the acceptences application Docker image
 run: build
+	# Bind mount target, must be writable by the container user (www-data, uid 33)
+	mkdir --parents results
+	chmod 0777 results
 	${shell which docker} compose down --volume --remove-orphans
 	${shell which docker} compose up -d db
 	${shell which docker} compose run --rm tests wait-db
