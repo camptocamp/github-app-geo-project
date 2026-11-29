@@ -14,6 +14,7 @@ import pytest
 
 from github_app_geo_project import module
 from github_app_geo_project.module.audit import Audit, _EventData, pull_request
+from github_app_geo_project.module.audit import configuration as audit_configuration
 
 _FS_REPORT_TEMPLATE = {"SchemaVersion": 2, "Results": None}
 _CONFIG_REPORT_TEMPLATE = {"SchemaVersion": 2, "Results": None}
@@ -97,6 +98,7 @@ async def _run_scan(
     fs_stdout: str,
     fs_success: bool = True,
     config_stdout: str = _config_report(None),
+    config: audit_configuration.TrivyPullRequestConfiguration | None = None,
 ) -> tuple[bool, bool, str, list[list[str]]]:
     """Run the scan with the working tree and the Trivy commands mocked."""
     commands: list[list[str]] = []
@@ -129,7 +131,7 @@ async def _run_scan(
         succeeded, action_required, summary = await pull_request.scan(
             MagicMock(),
             42,
-            {},
+            config or {},
         )
     return succeeded, action_required, summary, commands
 
@@ -197,6 +199,81 @@ async def test_scan_without_ignore_file_or_dockerfile() -> None:
     assert commands[0][:2] == ["trivy", "fs"]
     assert not any(argument.startswith("--ignorefile=") for argument in commands[0])
     assert "Skipped" in summary
+
+
+@pytest.mark.asyncio
+async def test_scan_config_targets_glob() -> None:
+    """The config targets are glob patterns matched recursively, sorted, non-files ignored."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        worktree_path = Path(tmpdirname) / "repo"
+        (worktree_path / "docker").mkdir(parents=True)
+        (worktree_path / "Dockerfile").write_text("FROM scratch\n")
+        (worktree_path / "Dockerfile.prod").write_text("FROM scratch\n")
+        (worktree_path / "docker" / "Dockerfile").write_text("FROM scratch\n")
+        (worktree_path / "Containerfile").write_text("FROM scratch\n")
+        (worktree_path / "Dockerfile.d").mkdir()
+        (worktree_path / "docker-compose.yml").write_text("{}\n")
+
+        _succeeded, _action_required, _summary, commands = await _run_scan(worktree_path, _fs_report([]))
+
+    targets = [command[-1] for command in commands if command[1] == "config"]
+    assert targets == ["Containerfile", "Dockerfile", "Dockerfile.prod", "docker/Dockerfile"]
+    assert all(command[0:2] == ["trivy", "config"] for command in commands if command[-1] != ".")
+
+
+@pytest.mark.asyncio
+async def test_scan_config_targets_deduplicated() -> None:
+    """A file matched by several config target patterns is scanned only once."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        worktree_path = Path(tmpdirname) / "repo"
+        worktree_path.mkdir()
+        (worktree_path / "Dockerfile").write_text("FROM scratch\n")
+
+        _succeeded, _action_required, _summary, commands = await _run_scan(
+            worktree_path,
+            _fs_report([]),
+            config={"config-targets": ["Dockerfile*", "**/Dockerfile"]},
+        )
+
+    targets = [command[-1] for command in commands if command[1] == "config"]
+    assert targets == ["Dockerfile"]
+
+
+@pytest.mark.asyncio
+async def test_scan_config_targets_custom_pattern() -> None:
+    """A custom config target pattern selects the matching nested files."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        worktree_path = Path(tmpdirname) / "repo"
+        (worktree_path / "ci").mkdir(parents=True)
+        (worktree_path / "Dockerfile").write_text("FROM scratch\n")
+        (worktree_path / "ci" / "Containerfile").write_text("FROM scratch\n")
+
+        _succeeded, _action_required, summary, commands = await _run_scan(
+            worktree_path,
+            _fs_report([]),
+            config={"config-targets": ["ci/Containerfile*"]},
+        )
+
+    targets = [command[-1] for command in commands if command[1] == "config"]
+    assert targets == ["ci/Containerfile"]
+    assert "Skipped" not in summary
+
+
+@pytest.mark.asyncio
+async def test_scan_config_targets_no_match() -> None:
+    """When no file matches the patterns, the skip message lists the patterns."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        worktree_path = Path(tmpdirname) / "repo"
+        worktree_path.mkdir()
+
+        _succeeded, _action_required, summary, commands = await _run_scan(
+            worktree_path,
+            _fs_report([]),
+            config={"config-targets": ["Dockerfile*"]},
+        )
+
+    assert [command[1] for command in commands] == ["fs"]
+    assert "no file matches `Dockerfile*`" in summary
 
 
 @pytest.mark.asyncio
