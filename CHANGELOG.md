@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-29
+
+### Changed
+
+- **Audit**: The `trivy config` targets of the pull request scan (`audit.trivy.pull-request.config-targets`) are now glob patterns matched recursively from the root of the repository, and the default is `["Dockerfile*", "Containerfile*"]`: every Dockerfile or Containerfile of the pull request is scanned, not only the one at the root.
+
 ## 2026-11-27
 
 ### Added

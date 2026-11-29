@@ -549,7 +549,7 @@ SnykMonitorConfiguration = TypedDict('SnykMonitorConfiguration', {
 }, total=False)
 
 
-TRIVY_CONFIG_TARGETS_DEFAULT = ['Dockerfile']
+TRIVY_CONFIG_TARGETS_DEFAULT = ['Dockerfile*', 'Containerfile*']
 r""" Default value of the field path 'Trivy pull request configuration config-targets' """
 
 
@@ -724,10 +724,11 @@ TrivyPullRequestConfiguration = TypedDict('TrivyPullRequestConfiguration', {
     'ignore-file': str,
     # | Trivy config targets.
     # | 
-    # | The files scanned with the `trivy config` command, the command is run only for the files that exist in the repository
+    # | The glob patterns of the files scanned with the `trivy config` command, matched recursively from the root of the repository
     # | 
     # | default:
-    # |   - Dockerfile
+    # |   - Dockerfile*
+    # |   - Containerfile*
     'config-targets': list[str],
 }, total=False)
 

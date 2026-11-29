@@ -161,6 +161,22 @@ async def _scan(
     return True, findings
 
 
+async def _config_targets(worktree: anyio.Path, patterns: list[str]) -> list[str]:
+    """
+    Expand the glob patterns of the config targets into the existing files of the worktree.
+
+    Each pattern is matched recursively from the root of the worktree; the returned paths are
+    relative to the worktree, deduplicated (a file matched by several patterns is scanned once)
+    and sorted.
+    """
+    targets: set[str] = set()
+    for pattern in patterns:
+        async for path in worktree.rglob(pattern):
+            if await path.is_file():
+                targets.add(path.relative_to(worktree).as_posix())
+    return sorted(targets)
+
+
 async def scan(
     github_project: configuration.GithubProject,
     pull_request_number: int,
@@ -211,26 +227,25 @@ async def scan(
             ),
         ]
         config_scans = 0
-        for target in config_targets:
-            if await (worktree / target).is_file():
-                scans.append(
-                    (
-                        [
-                            "trivy",
-                            "config",
-                            *arguments,
-                            "--format=json",
-                            "--exit-code=0",
-                            target,
-                        ],
-                        f"trivy config {target}",
-                    ),
-                )
-                config_scans += 1
+        for target in await _config_targets(worktree, config_targets):
+            scans.append(
+                (
+                    [
+                        "trivy",
+                        "config",
+                        *arguments,
+                        "--format=json",
+                        "--exit-code=0",
+                        target,
+                    ],
+                    f"trivy config {target}",
+                ),
+            )
+            config_scans += 1
         if config_targets and not config_scans:
             messages.append(
                 f"**`trivy config`**: :heavy_check_mark: Skipped, "
-                f"none of `{'`, `'.join(config_targets)}` exists in the repository.",
+                f"no file matches `{'`, `'.join(config_targets)}` in the repository.",
             )
 
         for command, label in scans:
