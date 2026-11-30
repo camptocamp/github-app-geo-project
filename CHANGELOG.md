@@ -6,6 +6,10 @@
 
 - **Audit**: The Trivy container images scan of the ArgoCD repositories no more reports a scan error for every private or rate limited image. The `trivy` job was run without registry credentials (unlike `trivy-published`): cosign and Trivy failed with `UNAUTHORIZED: authentication required` on the private `ghcr.io` images, and Docker Hub images were rate limited; a temporary `DOCKER_CONFIG` file is now written with the GitHub App installation token (and the Docker Hub credentials when configured) and passed to both commands. The concurrent `trivy image` subprocesses sharing the BoltDB filesystem scan cache are now serialized by an inner `_TRIVY_IMAGE_LOCK`, they failed with `cache may be in use by another process: timeout` when several scans overlapped (the daily job with the pull request scans). Finally, images of registries GHCI has no credentials for (like `camptocamp.azurecr.io`) are reported as skipped with their reason instead of being counted as scan errors.
 
+- **Clean**: The `on-type` value of the `clean.git` entries that match the deletion of a branch is renamed from `feature_branch` to `branch`: the module does not classify the deleted branches (it emits one uniform action for all of them), and the event type `branch` never matched the documented `feature_branch` value, so an entry restricted to deleted branches was silently never processed. No project configuration uses this key today (the default `all` matches everything).
+
+- **Clean**: The Docker images built from a deleted branch are now cleaned. The `versions_type` of the `tag_publish` configuration (`feature_branch`, `stabilization_branch`) is compared with the branch versions of the deleted branch, while the raw event type `branch` never appeared in that list, so the branch images were always skipped.
+
 ## 2026-11-29
 
 ### Changed

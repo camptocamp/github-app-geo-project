@@ -31,6 +31,14 @@ _LOGGER = logging.getLogger(__name__)
 # Don't run clean in parallel
 _LOCK = asyncio.Lock()
 
+# The 'tag_publish' versions types matching each event type: the module does not classify
+# the deleted branches, so a branch event concerns the feature and stabilization branch
+# versions.
+_VERSIONS_TYPES_BY_EVENT_TYPE: dict[str, tuple[str, ...]] = {
+    "branch": ("feature_branch", "stabilization_branch"),
+    "pull_request": ("pull_request",),
+}
+
 
 class CleanError(Exception):
     """Error raised when an error occurs during the clean process."""
@@ -42,7 +50,7 @@ class _ActionData(BaseModel):
 
 
 class Clean(module.Module[configuration.CleanConfiguration, _ActionData, None, None]):
-    """Module used to clean the related artifacts on deleting a feature branch or on closing a pull request."""
+    """Module used to clean the related artifacts on deleting a branch or on closing a pull request."""
 
     def title(self) -> str:
         """Get the title of the module."""
@@ -290,10 +298,15 @@ class Clean(module.Module[configuration.CleanConfiguration, _ActionData, None, N
                 )
                 .values()
             ):
-                if context.module_event_data.type not in repo.get(
+                repo_versions_types = repo.get(
                     "versions_type",
                     tag_publish.configuration.DOCKER_REPOSITORY_VERSIONS_DEFAULT,
-                ):
+                )
+                event_versions_types = _VERSIONS_TYPES_BY_EVENT_TYPE.get(
+                    context.module_event_data.type,
+                    (context.module_event_data.type,),
+                )
+                if not any(versions_type in repo_versions_types for versions_type in event_versions_types):
                     continue
                 host = repo.get("host", "docker.io")
                 if host not in ["docker.io", "ghcr.io"]:
