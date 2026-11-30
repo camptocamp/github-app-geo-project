@@ -67,6 +67,20 @@ _TRIVY_CONCURRENCY = 4
 _TRIVY_CACHE_DIR = "/var/www/.cache/trivy"
 """The Trivy cache (vulnerability DB) directory, writable by the worker user."""
 
+_TRIVY_IMAGE_LOCK = asyncio.Lock()
+"""
+Lock serializing the `trivy image` subprocesses.
+
+The filesystem scan cache of `_TRIVY_CACHE_DIR` is a BoltDB file opened for writing with a
+single writer: several concurrent `trivy image` processes fail with
+`cache may be in use by another process: timeout`, see
+https://trivy.dev/docs/v0.76/guide/references/troubleshooting#cache-lock-errors.
+`trivy sbom` uses the memory cache (like `fs`, `rootfs` and `config`) and stays concurrent.
+"""
+
+_SUPPORTED_REGISTRIES = ("ghcr.io", "docker.io")
+"""The registries the image scans support (same restriction as the clean module)."""
+
 _COSIGN_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 """The OIDC issuer of the keyless cosign signatures created by the GitHub Actions publishing jobs."""
 
@@ -2047,6 +2061,8 @@ class TrivyImage(BaseModel):
     """The reported vulnerabilities."""
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
+    skip_reason: str = ""
+    """The reason the image was not scanned (unsupported registry), empty when it was scanned."""
     via_sbom: bool = False
     """True when the scan was performed on the downloaded SBOM attestation instead of the image."""
 
@@ -2289,6 +2305,22 @@ def _parse_trivy_report(stdout: str) -> list[TrivyVulnerability]:
     return vulnerabilities
 
 
+def _image_registry_host(image: str) -> str:
+    """
+    Return the registry host of an image reference, `docker.io` when it is not namespaced.
+
+    The host is the first path component when it contains a dot or a colon (or is
+    `localhost`); a reference without a slash (`busybox:1.37`, `nginx@sha256:...`) has no
+    host component and is a Docker Hub repository.
+    """
+    first, slash, _remainder = image.partition("/")
+    if not slash:
+        return "docker.io"
+    if "." in first or ":" in first or first == "localhost":
+        return first
+    return "docker.io"
+
+
 def _sbom_identity_regexp(image: str) -> str | None:
     """
     Return the cosign certificate identity regexp of an image.
@@ -2377,7 +2409,17 @@ async def scan_image(
     When the image has a SBOM attestation signed by the GitHub organization owning its
     namespace, the (small) attestation is downloaded and scanned with ``trivy sbom``
     instead of pulling the whole image with ``trivy image``.
+
+    Images of registries other than ``ghcr.io`` and Docker Hub are skipped: GHCI has no
+    credentials for them, a failure to scan is not an actionable information.
     """
+    registry = _image_registry_host(image)
+    if registry not in _SUPPORTED_REGISTRIES:
+        return TrivyImage(
+            image=image,
+            skip_reason=f"The registry `{registry}` is not supported, the image was not scanned",
+        )
+
     arguments = [
         "--format=json",
         f"--severity={_SEVERITY_TRIVY.get(severity, 'CRITICAL')}",
@@ -2398,8 +2440,11 @@ async def scan_image(
             await sbom_file.write(sbom)
         command = ["trivy", "sbom", *arguments, str(filename)]
 
-    try:
-        stdout, success, _ = await module_utils.run_timeout(
+    # `trivy image` writes into the BoltDB filesystem scan cache, which supports a single
+    # writer at a time: serialize the pulls so that they do not fail with cache lock errors.
+    # `trivy sbom` uses the memory cache and stays concurrent.
+    async def _run_trivy() -> tuple[str | None, bool, module_utils.Message | None]:
+        return await module_utils.run_timeout(
             command,
             env,
             _TIMEOUT_TRIVY_IMAGE,
@@ -2409,6 +2454,13 @@ async def scan_image(
             cwd,
             error=False,
         )
+
+    try:
+        if via_sbom:
+            stdout, success, _ = await _run_trivy()
+        else:
+            async with _TRIVY_IMAGE_LOCK:
+                stdout, success, _ = await _run_trivy()
     finally:
         if folder is not None:
             # The temporary directory only holds the generated sbom.cdx.json.
@@ -2431,6 +2483,7 @@ async def trivy_images(
     cwd: anyio.Path,
     config: configuration.TrivyImageConfiguration,
     local_config: configuration.TrivyImageConfiguration,
+    github_token: str,
 ) -> tuple[TrivyReport, list[module_utils.Message]]:
     """
     Scan the container images used by the ArgoCD applications of the checked out branch.
@@ -2438,6 +2491,10 @@ async def trivy_images(
     The images are discovered by rendering each application Helm chart, then each distinct
     image reference is scanned once by Trivy (an image shared by several applications is not
     scanned twice). The vulnerabilities are reported back grouped by application.
+
+    A temporary `DOCKER_CONFIG` file is written with the registry credentials so that cosign
+    and Trivy can pull the private `ghcr.io` images and the Docker Hub images without being
+    rate limited; images on other registries are skipped.
 
     Returns the report and the list of messages logged during the scan.
     """
@@ -2492,14 +2549,22 @@ async def trivy_images(
             app_errors[application] = error
         unique_images |= images
 
-    # Scan each distinct image exactly once.
+    # Scan each distinct image exactly once, authenticated on the supported registries.
+    hosts = {_image_registry_host(image) for image in unique_images} & set(_SUPPORTED_REGISTRIES)
+    config_dir = await _docker_config_dir(hosts, github_token)
+    env["DOCKER_CONFIG"] = config_dir
     semaphore = asyncio.Semaphore(_TRIVY_CONCURRENCY)
 
     async def _scan(image: str) -> TrivyImage:
         async with semaphore:
             return await scan_image(image, severity, ignore_unfixed, env, cwd)
 
-    scanned = await asyncio.gather(*(_scan(image) for image in sorted(unique_images)))
+    try:
+        scanned = await asyncio.gather(*(_scan(image) for image in sorted(unique_images)))
+    finally:
+        # The temporary directory only holds the generated config.json.
+        await (anyio.Path(config_dir) / "config.json").unlink(missing_ok=True)
+        await anyio.Path(config_dir).rmdir()
     scan_results = {result.image: result for result in scanned}
 
     applications_report: list[TrivyApplication] = []
@@ -2530,9 +2595,6 @@ async def trivy_images(
 # ---------------------------------------------------------------------------
 # Trivy published container images scan
 # ---------------------------------------------------------------------------
-
-_SUPPORTED_REGISTRIES = ("ghcr.io", "docker.io")
-"""The registries the published images scan supports (same restriction as the clean module)."""
 
 _DOCKER_REGISTRY_API = "registry-1.docker.io"
 """The Docker Hub registry API host (``docker.io`` is a display alias of it)."""
