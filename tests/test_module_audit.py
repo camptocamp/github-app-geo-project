@@ -2997,6 +2997,7 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     context.github_project = Mock()
     context.github_project.owner = "camptocamp"
     context.github_project.repository = "argocd-gs-gmf-apps"
+    context.github_project.token = "tok"
     context.service_url = "https://example.com/"
     context.job_id = 99
 
@@ -3037,7 +3038,9 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
                 "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
                 return_value=mock_cm,
             ),
-            patch.object(audit_utils, "trivy_images", new=AsyncMock(return_value=(report, []))),
+            patch.object(
+                audit_utils, "trivy_images", new=AsyncMock(return_value=(report, []))
+            ) as mock_trivy_images,
             patch(
                 "github_app_geo_project.module.audit.module_utils.add_output",
                 new=AsyncMock(),
@@ -3051,6 +3054,10 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
 
     assert success is True
     assert short_message == ["1 applications, 1 images, 1 critical"]
+    mock_trivy_images.assert_awaited_once()
+    call = mock_trivy_images.await_args
+    assert call is not None
+    assert call.args[4] == "tok"
 
     mock_add_output.assert_awaited_once()
     call = mock_add_output.await_args
@@ -3144,6 +3151,12 @@ async def test_render_trivy_images_template() -> None:
                         ],
                     ),
                     audit_utils.TrivyImage(image="ghcr.io/camptocamp/clean:2.0", critical_count=0),
+                    audit_utils.TrivyImage(
+                        image="camptocamp.azurecr.io/gs/sidecar:1",
+                        skip_reason=(
+                            "The registry `camptocamp.azurecr.io` is not supported, the image was not scanned"
+                        ),
+                    ),
                 ],
             ),
         ],
@@ -3162,6 +3175,8 @@ async def test_render_trivy_images_template() -> None:
     assert "libssl@3.0.1" in html
     assert "Fixed in: 3.0.2" in html
     assert "no vulnerability" in html
+    assert "audit-scan-skipped" in html
+    assert "is not supported" in html
 
 
 def _dependency_vulnerability(
@@ -4766,3 +4781,113 @@ async def test_scan_image_falls_back_to_the_image() -> None:
     assert result.via_sbom is False
     assert result.critical_count == 0
     assert not result.scan_error
+
+
+def test_image_registry_host() -> None:
+    """The registry host is the namespaced first component, `docker.io` otherwise."""
+    assert audit_utils._image_registry_host("ghcr.io/camptocamp/img:1.0") == "ghcr.io"
+    assert (
+        audit_utils._image_registry_host("camptocamp.azurecr.io/gs/img@sha256:d1") == "camptocamp.azurecr.io"
+    )
+    assert audit_utils._image_registry_host("busybox:1.37") == "docker.io"
+    assert audit_utils._image_registry_host("camptocamp/img:1.0") == "docker.io"
+    assert audit_utils._image_registry_host("docker.io/library/postgres:17") == "docker.io"
+    assert audit_utils._image_registry_host("nginx@sha256:d1") == "docker.io"
+    assert audit_utils._image_registry_host("localhost:5000/img:1") == "localhost:5000"
+
+
+@pytest.mark.asyncio
+async def test_scan_image_skips_unsupported_registry() -> None:
+    """An image of an unsupported registry is skipped, it is not a scan error."""
+    mock_run = AsyncMock()
+    with patch.object(module_utils, "run_timeout", mock_run):
+        result = await audit_utils.scan_image(
+            "camptocamp.azurecr.io/gs/img:1", "critical", False, {}, anyio.Path(".")
+        )
+    mock_run.assert_not_awaited()
+    assert result.scan_error == ""
+    assert result.skip_reason == (
+        "The registry `camptocamp.azurecr.io` is not supported, the image was not scanned"
+    )
+
+
+@pytest.mark.asyncio
+async def test_scan_image_serializes_the_image_pulls() -> None:
+    """Two `trivy image` subprocesses never overlap: the filesystem cache is single writer."""
+    active = 0
+    max_active = 0
+
+    async def fake_run_timeout(command: list[str], *args: object, **kwargs: object):
+        nonlocal active, max_active
+        assert command[:2] == ["trivy", "image"]
+        active += 1
+        max_active = max(max_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return json.dumps({"Results": []}), True, None
+
+    with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
+        await asyncio.gather(
+            *(
+                audit_utils.scan_image(f"docker.io/library/img{i}:1", "critical", False, {}, anyio.Path("."))
+                for i in range(4)
+            )
+        )
+
+    assert max_active == 1
+
+
+@pytest.mark.asyncio
+async def test_trivy_images_authenticates_the_registries(tmp_path: Path) -> None:
+    """A `DOCKER_CONFIG` with the registry credentials is passed to cosign and Trivy."""
+    envs: list[dict[str, str]] = []
+    configs: list[dict[str, Any]] = []
+
+    async def fake_run_timeout(command: list[str], env: dict[str, str], *args: object, **kwargs: object):
+        envs.append(env)
+        config_dir = env.get("DOCKER_CONFIG")
+        if config_dir is not None:
+            with (Path(config_dir) / "config.json").open(encoding="utf-8") as file:
+                configs.append(json.load(file))
+        if command[0] == "cosign":
+            return "", False, None
+        return json.dumps({"Results": []}), True, None
+
+    with (
+        patch.object(audit_utils, "_TRIVY_CACHE_DIR", str(tmp_path / "trivy-cache")),
+        patch.object(
+            audit_utils,
+            "discover_applications",
+            new=AsyncMock(return_value=["apps/int/demo/app"]),
+        ),
+        patch.object(
+            audit_utils,
+            "application_images",
+            new=AsyncMock(
+                return_value=(
+                    {
+                        "ghcr.io/camptocamp/app:1.0",
+                        "camptocamp.azurecr.io/gs/sidecar:1",
+                    },
+                    "",
+                )
+            ),
+        ),
+        patch.object(audit_utils.module_utils, "run_timeout", side_effect=fake_run_timeout),
+    ):
+        report, _messages = await audit_utils.trivy_images("main", anyio.Path(tmp_path), {}, {}, "ghs_token")
+
+    assert report.image_count == 2
+    assert report.scan_errors == 0
+    skipped = next(image for image in report.applications[0].images if image.skip_reason)
+    assert "camptocamp.azurecr.io" in skipped.skip_reason
+
+    assert envs
+    docker_configs = {env["DOCKER_CONFIG"] for env in envs}
+    assert len(docker_configs) == 1
+    assert configs
+    auths = configs[0]["auths"]
+    assert list(auths) == ["ghcr.io"]
+    assert base64.b64decode(auths["ghcr.io"]["auth"]).decode() == "ghci:ghs_token"
+    # The temporary directory is removed once the scan is over.
+    assert not Path(next(iter(docker_configs))).exists()

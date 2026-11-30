@@ -62,7 +62,10 @@ The `snyk (<version>)`, `trivy (<branch>)`, `trivy-published (<branch>)` and `tr
 jobs are the slowest and are serialized (`_SNYK_LOCK`, `_TRIVY_LOCK`, shared by the three Trivy jobs),
 that is why they have the highest priority numbers. The `trivy-pull-request (<number>)` jobs are
 serialized by their own lock too (`_TRIVY_PULL_REQUEST_LOCK`), but they keep the fast
-`PRIORITY_STATUS` value because they are pull request checks.
+`PRIORITY_STATUS` value because they are pull request checks: they can safely overlap with the daily
+scans as `trivy fs` and `trivy config` use the memory scan cache, the shared vulnerability database is
+opened read-only, and the concurrent `trivy image` subprocesses of the daily scans are themselves
+serialized by `_TRIVY_IMAGE_LOCK`.
 
 ### Other files used by the module
 
@@ -212,8 +215,17 @@ works). The whole feature runs **inside the GHCI worker pods**:
   [helm/helm#12921](https://github.com/helm/helm/issues/12921).
 - Every distinct image reference is scanned exactly once with
   `trivy image --format=json --severity=<SEVERITY> <image>`, with a semaphore of 4 concurrent
-  scans and a module-wide `_TRIVY_LOCK` so that two scans never overlap. An image shared by
-  several applications is therefore **not scanned twice**.
+  scans, a module-wide `_TRIVY_LOCK` so that two reports never overlap, and an inner
+  `_TRIVY_IMAGE_LOCK` around the `trivy image` subprocesses: the BoltDB filesystem scan cache
+  supports a single writer, and concurrent processes would fail with
+  `cache may be in use by another process: timeout` (see the
+  [Trivy troubleshooting](https://trivy.dev/docs/v0.76/guide/references/troubleshooting#cache-lock-errors)).
+  An image shared by several applications is therefore **not scanned twice**.
+- A temporary `DOCKER_CONFIG` file is written with the GitHub App installation token for
+  `ghcr.io` (and the Docker Hub credentials when configured) so that cosign and Trivy can pull
+  the private images without being rate limited; images of the other registries (like
+  `camptocamp.azurecr.io`) are **skipped** with a message, as GHCI has no credentials for them:
+  they are not counted as scan errors.
 - The image scans prefer the **SBOM attestation** over pulling the image (see
   [SBOM attestation scans](#sbom-attestation-scans)).
 - The Trivy database cache is written to `/var/www/.cache/trivy` (the same writable directory
@@ -305,7 +317,8 @@ Every `opened`, `reopened` or `synchronize` pull request event spawns a
   (`.github/.trivyignore.yaml` by default, in `audit.trivy.pull-request`) only if the file
   exists in the pull request.
 - The scan is serialized by `_TRIVY_PULL_REQUEST_LOCK` and uses the same Trivy database cache
-  as the container images scans (`/var/www/.cache/trivy`).
+  as the container images scans (`/var/www/.cache/trivy`); this is safe because `trivy fs` and
+  `trivy config` use the memory scan cache and the vulnerability database is opened read-only.
 
 The findings do not fail the pull request: the check run is completed with the
 `action_required` conclusion (orange warning) and lists up to 50 findings per command

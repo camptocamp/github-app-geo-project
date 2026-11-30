@@ -23,6 +23,10 @@
     color: #d33;
     font-style: italic;
   }
+  .audit-scan-skipped {
+    color: #6a737d;
+    font-style: italic;
+  }
   .audit-image-count {
     font-size: 0.85em;
     opacity: 0.7;
@@ -57,6 +61,8 @@
   <!---->
   {% if image['scan_error'] %}
   <span class="audit-scan-error">[{{ image['scan_error'] }}]</span>
+  {% elif image['skip_reason'] %}
+  <span class="audit-scan-skipped">[{{ image['skip_reason'] }}]</span>
   {% elif image['critical_count'] %}
   <span class="audit-severity-critical">[{{ image['critical_count'] }} critical]</span>
   {% else %}

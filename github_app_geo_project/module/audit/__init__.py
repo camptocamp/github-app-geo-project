@@ -1025,6 +1025,7 @@ async def _process_trivy(
                 cwd,
                 context.module_config.get("trivy", {}).get("image", {}),
                 local_config.get("trivy", {}).get("image", {}),
+                context.github_project.token,
             )
         for message in messages:
             _LOGGER.info(message)

@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-30
+
+### Fixed
+
+- **Audit**: The Trivy container images scan of the ArgoCD repositories no more reports a scan error for every private or rate limited image. The `trivy` job was run without registry credentials (unlike `trivy-published`): cosign and Trivy failed with `UNAUTHORIZED: authentication required` on the private `ghcr.io` images, and Docker Hub images were rate limited; a temporary `DOCKER_CONFIG` file is now written with the GitHub App installation token (and the Docker Hub credentials when configured) and passed to both commands. The concurrent `trivy image` subprocesses sharing the BoltDB filesystem scan cache are now serialized by an inner `_TRIVY_IMAGE_LOCK`, they failed with `cache may be in use by another process: timeout` when several scans overlapped (the daily job with the pull request scans). Finally, images of registries GHCI has no credentials for (like `camptocamp.azurecr.io`) are reported as skipped with their reason instead of being counted as scan errors.
+
 ## 2026-11-29
 
 ### Changed
@@ -32,7 +38,7 @@
 
 - **Audit**: The GitHub Security Advisory creation, never functional (the feature was permanently disabled and the `repository_security_advisories` permission never requested by the deployed applications). The `audit.snyk.advisory-severity-threshold` configuration key disappears.
 
-### Fixed### Fixed
+### Fixed
 
 - **Audit**: The Trivy images scan no more fails to render the Helm charts of the applications that have remote subchart dependencies. The `helm dependency update` was run with `--skip-refresh`, and for the repositories that are not added with `helm repo add` (the usual case in the ArgoCD application repositories, where the dependencies are referenced by URL), Helm then looks for the index cache of the ad hoc `helm-manager-<hash>` repository that is never written and fails with `no cached repository for helm-manager-<hash> found` (see [helm/helm#11001](https://github.com/helm/helm/issues/11001) and [helm/helm#12921](https://github.com/helm/helm/issues/12921)), reported as `chart rendering failed` on the output page (127 of the 148 applications of `argocd-gs-gmf-apps`). The flag is dropped so that Helm downloads the missing repository indexes into its cached Helm home.
 
