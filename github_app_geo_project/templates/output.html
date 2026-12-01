@@ -8,6 +8,13 @@
   [{% if status == "success" %}<span class="text-success">Success</span>{% else %}<span class="text-danger"
     >Error</span
   >{% endif %}], Last updated: {{ updated_at.strftime('%Y-%m-%d %H:%M:%S %Z') }},
+  <!---->
+  {% if job_id %}
+  <!---->
+  <a href="{{ url_for('logs_route', logs_id=job_id) }}">logs</a>,
+  <!---->
+  {% endif %}
+  <!---->
   <a href="{{ url_for('project_route', owner=owner, repository=repository) }}">project</a>.
 </p>
 

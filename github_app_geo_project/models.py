@@ -199,6 +199,8 @@ class Output(Base):
     name: Mapped[str] = mapped_column(Unicode, nullable=False)
     renderer: Mapped[str] = mapped_column(Unicode, nullable=False)
     renderer_data: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """The job that last updated the output, to link the output page to the job logs."""
 
 
 class ModuleStatus(Base):

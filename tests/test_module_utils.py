@@ -1343,6 +1343,7 @@ async def test_add_output_refreshes_updated_at_when_data_unchanged() -> None:
     context.github_project = MagicMock()
     context.github_project.owner = "camptocamp"
     context.github_project.repository = "repo"
+    context.job_id = 123
 
     session_factory = sqlalchemy.ext.asyncio.async_sessionmaker(engine, expire_on_commit=False)
     async with session_factory() as session:
@@ -1375,5 +1376,6 @@ async def test_add_output_refreshes_updated_at_when_data_unchanged() -> None:
         assert output.updated_at > aged
         assert output.title == "Snyk summary report 1.0"
         assert output.renderer_data == renderer_data
+        assert output.job_id == 123
 
     await engine.dispose()

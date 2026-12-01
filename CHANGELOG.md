@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-01
+
+### Changed
+
+- **Audit**: The Snyk and Trivy dependencies pull request bodies are slimmed down: the `Fixes not applied` section and the collapsed raw fix output are no longer embedded in the body (they were duplicated and nested markdown sections), the applied fixes, the skipped fixes with their reason and the raw fix command output are now written to the job logs, still linked from the body. The output pages (`snyk-<version>` and `trivy-filesystem-<version>`) link the job logs of the last run (a new `job_id` column on the `output` table, see the database migration), and the `trivy-filesystem` page annotates the remaining vulnerabilities whose fix was attempted and skipped with the reason (for example a fixed release requiring a newer Python than the branch), with a collapsed `Skipped fixes` section listing all of them.
+
 ## 2026-11-30
 
 ### Fixed

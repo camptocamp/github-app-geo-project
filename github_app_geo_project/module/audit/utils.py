@@ -133,8 +133,6 @@ class SnykAuditResult(NamedTuple):
 
     messages: list[module_utils.Message]
     """The output messages (install errors, high or upgradable vulnerabilities)."""
-    fix_message: module_utils.HtmlMessage | None
-    """The message of the fix commit."""
     short_messages: list[str]
     """The dashboard's messages (with a resume of the vulnerabilities)."""
     success: bool
@@ -648,6 +646,9 @@ async def snyk(
             if npm_audit_fix_message:
                 assert isinstance(fix_message, module_utils.HtmlMessage)
                 fix_message.html = f"{fix_message.html}<br>\n<br>\n{npm_audit_fix_message}"
+        # The raw fix output is kept out of the pull request body, it is available in the job logs.
+        if fix_message is not None:
+            _LOGGER.info("Snyk fix output:\n%s", fix_message.to_plain_text())
         fix_has_errors = len(fixable_vulnerabilities_summary) > 0 and not (
             snyk_fix_success and npm_audit_fix_success
         )
@@ -718,7 +719,6 @@ async def snyk(
 
         return SnykAuditResult(
             messages=result,
-            fix_message=fix_message,
             short_messages=return_message,
             success=fix_success,
             vulnerabilities=file_vulnerabilities,
@@ -2920,13 +2920,38 @@ class DependencyFixPlan(BaseModel):
     """The vulnerabilities the fix addresses."""
 
 
+class SkippedFix(BaseModel):
+    """A dependency fix that was planned but not applied, with the reason."""
+
+    file: str
+    """The dependency file the fix was planned for, relative to the repository root."""
+    package_name: str = ""
+    """The package of the skipped plan, empty for a fix skipped at the file level."""
+    package_version: str = ""
+    """The currently vulnerable package version, empty for a fix skipped at the file level."""
+    target_version: str = ""
+    """The version the fix would have bumped to, empty when no target was selected."""
+    reason: str
+    """The human readable reason the fix was not applied."""
+
+    def message(self) -> str:
+        """Build the full human readable message of the skipped fix."""
+        package = f" {self.package_name}" if self.package_name else ""
+        version = f" {self.package_version}" if self.package_version else ""
+        target = f" -> {self.target_version}" if self.target_version else ""
+        return f"{package}{version}{target} in `{self.file}`: {self.reason}".strip()
+
+    def badge(self) -> str:
+        """Build the short message displayed next to the still vulnerable package in the output."""
+        target = f"upgrade to {self.target_version}: " if self.target_version else ""
+        return f"{target}{self.reason}"
+
+
 class TrivyFilesystemResult(NamedTuple):
     """The result of a Trivy dependencies audit run on a branch."""
 
     messages: list[module_utils.Message]
     """The output messages (scan and fix details)."""
-    fix_message: module_utils.HtmlMessage | None
-    """The message of the fix step, rendered in the pull request."""
     short_messages: list[str]
     """The dashboard's messages (with a resume of the vulnerabilities)."""
     success: bool
@@ -2937,8 +2962,8 @@ class TrivyFilesystemResult(NamedTuple):
     """The file-grouped vulnerabilities fixed by this run, confirmed by the rescan."""
     pinned_vulnerabilities: dict[str, list[PinnedVulnerability]]
     """The file-grouped vulnerabilities addressed by floor pins added to the requirements files."""
-    skipped_fixes: list[str]
-    """The human readable reasons of the fixes that were not applied."""
+    skipped_fixes: list[SkippedFix]
+    """The structured reasons of the fixes that were not applied, logged and shown in the output."""
 
 
 def parse_trivy_fs_report(stdout: str | None) -> list[DependencyVulnerability]:
@@ -3235,7 +3260,7 @@ def build_dependency_fix_plans(
     vulnerabilities: list[DependencyVulnerability],
     fix_threshold: str,
     files_no_fix: list[str],
-) -> tuple[list[DependencyFixPlan], list[str]]:
+) -> tuple[list[DependencyFixPlan], list[SkippedFix]]:
     """
     Build the fix plan of the vulnerable packages, and the reasons of the skipped fixes.
 
@@ -3250,7 +3275,7 @@ def build_dependency_fix_plans(
         grouped.setdefault((vulnerability.file, vulnerability.package_name), []).append(vulnerability)
 
     plans: list[DependencyFixPlan] = []
-    skipped: list[str] = []
+    skipped: list[SkippedFix] = []
     for (file_name, package_name), file_vulnerabilities in sorted(grouped.items()):
         fixable = [
             vulnerability
@@ -3261,11 +3286,21 @@ def build_dependency_fix_plans(
             continue
         if file_name in files_no_fix:
             skipped.append(
-                f"{package_name} in `{file_name}`: fixes are disabled for this file (`files-no-fix`)"
+                SkippedFix(
+                    file=file_name,
+                    package_name=package_name,
+                    reason="fixes are disabled for this file (`files-no-fix`)",
+                )
             )
             continue
         if not _is_fixable_file(fixable[0]):
-            skipped.append(f"{package_name} in `{file_name}`: not auto-fixable, unsupported file type")
+            skipped.append(
+                SkippedFix(
+                    file=file_name,
+                    package_name=package_name,
+                    reason="not auto-fixable, unsupported file type",
+                )
+            )
             continue
         if fixable[0].dependency_type in _TRIVY_JAVA_TYPES:
             target = choose_java_target_version(fixable)
@@ -3273,8 +3308,12 @@ def build_dependency_fix_plans(
             target = choose_target_version(fixable)
         if target is None:
             skipped.append(
-                f"{fixable[0].package_name} {fixable[0].installed_version} in `{file_name}`:"
-                " no fixed version available"
+                SkippedFix(
+                    file=file_name,
+                    package_name=fixable[0].package_name,
+                    package_version=fixable[0].installed_version,
+                    reason="no fixed version available",
+                )
             )
             continue
         plans.append(
@@ -3292,7 +3331,7 @@ def build_dependency_fix_plans(
 async def filter_python_incompatible_plans(
     plans: list[DependencyFixPlan],
     python_version: str,
-) -> tuple[list[DependencyFixPlan], list[str]]:
+) -> tuple[list[DependencyFixPlan], list[SkippedFix]]:
     """
     Split the plans between those installable on the branch Python and those that are not.
 
@@ -3315,13 +3354,18 @@ async def filter_python_incompatible_plans(
             requires_python[key] = fetch_task.result()
 
     kept: list[DependencyFixPlan] = list(npm_plans)
-    skipped: list[str] = []
+    skipped: list[SkippedFix] = []
     for plan in python_plans:
         spec = requires_python.get((plan.package_name, plan.target_version))
         if is_python_incompatible(spec, python_version):
             skipped.append(
-                f"{plan.package_name} {plan.installed_version} -> {plan.target_version}:"
-                f" requires a newer Python than the branch Python {python_version}"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    target_version=plan.target_version,
+                    reason=f"requires a newer Python than the branch Python {python_version}",
+                )
             )
         else:
             kept.append(plan)
@@ -3423,7 +3467,7 @@ async def _fix_poetry_project(
     directory: str,
     plans: list[DependencyFixPlan],
     env: dict[str, str],
-) -> tuple[list[str], list[str], list[str]]:
+) -> tuple[list[str], list[SkippedFix], list[str]]:
     """
     Bump the locked versions of the planned packages, leaving the pyproject.toml untouched.
 
@@ -3433,7 +3477,7 @@ async def _fix_poetry_project(
     bumped version with the original constraints, validated by `poetry check --lock`.
     """
     applied: list[str] = []
-    skipped: list[str] = []
+    skipped: list[SkippedFix] = []
     logs: list[str] = []
     project_dir = cwd / directory if directory else cwd
     pyproject_path = project_dir / "pyproject.toml"
@@ -3442,7 +3486,12 @@ async def _fix_poetry_project(
         return (
             applied,
             [
-                f"{plan.package_name} in `{plan.file}`: no pyproject.toml next to the lock file"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    reason="no pyproject.toml next to the lock file",
+                )
                 for plan in plans
             ],
             logs,
@@ -3462,9 +3511,14 @@ async def _fix_poetry_project(
                 prereleases=True,
             ):
                 skipped.append(
-                    f"{plan.package_name} {plan.installed_version} -> {plan.target_version}:"
-                    f" the pyproject.toml constraint `{constraint}` does not allow it,"
-                    " handled by the dependency updates"
+                    SkippedFix(
+                        file=plan.file,
+                        package_name=plan.package_name,
+                        package_version=plan.installed_version,
+                        target_version=plan.target_version,
+                        reason=f"the pyproject.toml constraint `{constraint}` does not allow it,"
+                        " handled by the dependency updates",
+                    )
                 )
                 continue
 
@@ -3475,7 +3529,12 @@ async def _fix_poetry_project(
         )
         if temp_pyproject is None:
             skipped.append(
-                f"{plan.package_name} in `{plan.file}`: unsupported pyproject.toml format for the fix"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    reason="unsupported pyproject.toml format for the fix",
+                )
             )
             continue
 
@@ -3496,9 +3555,14 @@ async def _fix_poetry_project(
             await pyproject_path.write_text(original_pyproject, encoding="utf-8")
             await lock_path.write_text(original_lock, encoding="utf-8")
             skipped.append(
-                f"{plan.package_name} {plan.installed_version} -> {plan.target_version}:"
-                " version solving failed, the fixed version is not installable"
-                " with the other constraints"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    target_version=plan.target_version,
+                    reason="version solving failed, the fixed version is not installable"
+                    " with the other constraints",
+                )
             )
             continue
 
@@ -3519,8 +3583,13 @@ async def _fix_poetry_project(
             await pyproject_path.write_text(original_pyproject, encoding="utf-8")
             await lock_path.write_text(original_lock, encoding="utf-8")
             skipped.append(
-                f"{plan.package_name} in `{plan.file}`: the lock file could not be regenerated"
-                " with the original constraints, reverted"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    target_version=plan.target_version,
+                    reason="the lock file could not be regenerated with the original constraints, reverted",
+                )
             )
             continue
 
@@ -3538,8 +3607,13 @@ async def _fix_poetry_project(
             await pyproject_path.write_text(original_pyproject, encoding="utf-8")
             await lock_path.write_text(original_lock, encoding="utf-8")
             skipped.append(
-                f"{plan.package_name} in `{plan.file}`: the regenerated lock file is not consistent"
-                " with the pyproject.toml, reverted"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    target_version=plan.target_version,
+                    reason="the regenerated lock file is not consistent with the pyproject.toml, reverted",
+                )
             )
             continue
 
@@ -3549,8 +3623,13 @@ async def _fix_poetry_project(
             await pyproject_path.write_text(original_pyproject, encoding="utf-8")
             await lock_path.write_text(original_lock, encoding="utf-8")
             skipped.append(
-                f"{plan.package_name} in `{plan.file}`: the lock kept the version `{locked}`"
-                f" instead of `{plan.target_version}`, reverted"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    target_version=plan.target_version,
+                    reason=f"the lock kept the version `{locked}` instead of `{plan.target_version}`, reverted",
+                )
             )
             continue
         applied.append(f"{plan.package_name} {plan.installed_version} -> {locked} in `{plan.file}`")
@@ -3610,7 +3689,7 @@ async def _fix_requirements_files(
     plans: list[DependencyFixPlan],
     env: dict[str, str],
     pip_install_arguments: list[str],
-) -> tuple[list[str], list[str], list[PinnedVulnerability]]:
+) -> tuple[list[str], list[SkippedFix], list[PinnedVulnerability]]:
     """
     Apply the requirement bumps and floors, validating the resolution of each edited file.
 
@@ -3618,7 +3697,7 @@ async def _fix_requirements_files(
     floor pins are returned as the pinned vulnerabilities of the report.
     """
     applied: list[str] = []
-    skipped: list[str] = []
+    skipped: list[SkippedFix] = []
     pinned: list[PinnedVulnerability] = []
     by_file: dict[str, list[DependencyFixPlan]] = {}
     for plan in plans:
@@ -3628,7 +3707,12 @@ async def _fix_requirements_files(
         path = cwd / file_name
         if not await path.exists():
             skipped.extend(
-                f"{plan.package_name} in `{file_name}`: the file does not exist anymore"
+                SkippedFix(
+                    file=file_name,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    reason="the file does not exist anymore",
+                )
                 for plan in file_plans
             )
             continue
@@ -3641,7 +3725,13 @@ async def _fix_requirements_files(
             content, outcome = bump_requirement_content(content, plan.package_name, plan.target_version)
             if outcome.startswith("skip:"):
                 skipped.append(
-                    f"{plan.package_name} {plan.installed_version} in `{file_name}`:" + outcome[5:]
+                    SkippedFix(
+                        file=file_name,
+                        package_name=plan.package_name,
+                        package_version=plan.installed_version,
+                        target_version=plan.target_version,
+                        reason=outcome.removeprefix("skip:").strip(),
+                    )
                 )
                 continue
             if outcome == "appended":
@@ -3684,7 +3774,10 @@ async def _fix_requirements_files(
         if not valid:
             await path.write_text(original_content, encoding="utf-8")
             skipped.append(
-                f"`{file_name}`: the fixes do not resolve (`pip install --dry-run` failed), reverted"
+                SkippedFix(
+                    file=file_name,
+                    reason="the fixes do not resolve (`pip install --dry-run` failed), reverted",
+                )
             )
             continue
         applied.extend(file_bumped)
@@ -3740,7 +3833,7 @@ async def _fix_npm_project(
     directory: str,
     plans: list[DependencyFixPlan],
     env: dict[str, str],
-) -> tuple[list[str], list[str], list[str]]:
+) -> tuple[list[str], list[SkippedFix], list[str]]:
     """
     Fix the vulnerable packages of an npm project with ``npm audit fix``.
 
@@ -3753,7 +3846,7 @@ async def _fix_npm_project(
     dependency updates (Renovate), as for the Poetry projects.
     """
     applied: list[str] = []
-    skipped: list[str] = []
+    skipped: list[SkippedFix] = []
     logs: list[str] = []
     project_dir = cwd / directory if directory else cwd
     lock_path = project_dir / "package-lock.json"
@@ -3761,7 +3854,15 @@ async def _fix_npm_project(
     if not await lock_path.exists():
         return (
             applied,
-            [f"{plan.package_name} in `{plan.file}`: the lock file does not exist anymore" for plan in plans],
+            [
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    reason="the lock file does not exist anymore",
+                )
+                for plan in plans
+            ],
             logs,
         )
     original_lock = await lock_path.read_text(encoding="utf-8")
@@ -3785,7 +3886,15 @@ async def _fix_npm_project(
         await lock_path.write_text(original_lock, encoding="utf-8")
         if original_package_json is not None:
             await package_json_path.write_text(original_package_json, encoding="utf-8")
-        skipped.append(f"`{directory or '.'}`: `npm audit fix` failed, the files are reverted")
+        skipped.extend(
+            SkippedFix(
+                file=plan.file,
+                package_name=plan.package_name,
+                package_version=plan.installed_version,
+                reason="`npm audit fix` failed, the files are reverted",
+            )
+            for plan in plans
+        )
         return applied, skipped, logs
 
     if original_package_json is not None:
@@ -3799,9 +3908,13 @@ async def _fix_npm_project(
         or await package_json_path.read_text(encoding="utf-8") == original_package_json
     ):
         skipped.extend(
-            f"{plan.package_name} {plan.installed_version} in `{plan.file}`:"
-            " `npm audit fix` has no fix inside the current ranges,"
-            " handled by the dependency updates"
+            SkippedFix(
+                file=plan.file,
+                package_name=plan.package_name,
+                package_version=plan.installed_version,
+                reason="`npm audit fix` has no fix inside the current ranges,"
+                " handled by the dependency updates",
+            )
             for plan in plans
         )
         return applied, skipped, logs
@@ -3990,7 +4103,7 @@ async def _fix_gradle_projects(
     cwd: anyio.Path,
     plans: list[DependencyFixPlan],
     env: dict[str, str],
-) -> tuple[list[str], list[str], list[str]]:
+) -> tuple[list[str], list[SkippedFix], list[str]]:
     """
     Bump the vulnerable Maven coordinates in the Gradle sources and regenerate the locks.
 
@@ -4001,7 +4114,7 @@ async def _fix_gradle_projects(
     fixes are confirmed by the rescan done by the caller.
     """
     applied: list[str] = []
-    skipped: list[str] = []
+    skipped: list[SkippedFix] = []
     logs: list[str] = []
     if not plans:
         return applied, skipped, logs
@@ -4009,8 +4122,13 @@ async def _fix_gradle_projects(
         return (
             applied,
             [
-                f"{plan.package_name} in `{plan.file}`: no Gradle wrapper (gradlew), the locks cannot"
-                " be regenerated"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=plan.package_name,
+                    package_version=plan.installed_version,
+                    target_version=plan.target_version,
+                    reason="no Gradle wrapper (gradlew), the locks cannot be regenerated",
+                )
                 for plan in plans
             ],
             logs,
@@ -4040,7 +4158,15 @@ async def _fix_gradle_projects(
             elif outcome == "already":
                 handled = True
             elif outcome != "not-in-catalog":
-                skipped.append(f"{coordinate} in `{plan.file}`: {outcome}")
+                skipped.append(
+                    SkippedFix(
+                        file=plan.file,
+                        package_name=coordinate,
+                        package_version=plan.installed_version,
+                        target_version=plan.target_version,
+                        reason=outcome.removeprefix("skip:").strip(),
+                    )
+                )
                 handled = True
         if handled:
             continue
@@ -4065,8 +4191,14 @@ async def _fix_gradle_projects(
                 break
         else:
             skipped.append(
-                f"{coordinate} {plan.installed_version} in `{plan.file}`: not declared in the version"
-                " catalog or the build files, left to the dependency updates"
+                SkippedFix(
+                    file=plan.file,
+                    package_name=coordinate,
+                    package_version=plan.installed_version,
+                    target_version=plan.target_version,
+                    reason="not declared in the version catalog or the build files,"
+                    " left to the dependency updates",
+                )
             )
 
     catalog_changed = catalog_content is not None and catalog_content != catalog_original
@@ -4103,8 +4235,13 @@ async def _fix_gradle_projects(
         for key, original in lockfiles.items():
             await anyio.Path(key).write_text(original, encoding="utf-8")
         skipped.extend(
-            f"{plan.package_name} {plan.installed_version} -> {plan.target_version} in `{plan.file}`:"
-            " ./gradlew --write-locks failed, reverted"
+            SkippedFix(
+                file=plan.file,
+                package_name=plan.package_name,
+                package_version=plan.installed_version,
+                target_version=plan.target_version,
+                reason="./gradlew --write-locks failed, reverted",
+            )
             for plan in changed_plans
         )
         return applied, skipped, logs
@@ -4213,7 +4350,9 @@ async def trivy_filesystem(
     the repository) and to the Gradle projects (bumped version catalog / build file coordinates,
     locks regenerated with ``./gradlew --write-locks``), then a rescan confirms the fixed
     vulnerabilities. ``python_version`` is the branch Python ``major.minor``: target Python
-    versions requiring a newer Python are never pinned.
+    versions requiring a newer Python are never pinned. The applied fixes, the skipped fixes with
+    their reason and the raw fix commands output are written to the job logs, not to the pull
+    request body.
     """
     result: list[module_utils.Message] = []
     fix_threshold = local_config.get(
@@ -4234,7 +4373,6 @@ async def trivy_filesystem(
                     f"The Trivy dependencies scan failed on branch {branch}, see the logs",
                 ),
             ],
-            fix_message=None,
             short_messages=["Error while scanning the dependencies"],
             success=False,
             vulnerabilities={},
@@ -4253,7 +4391,7 @@ async def trivy_filesystem(
         counts[vulnerability.severity] = counts.get(vulnerability.severity, 0) + 1
 
     fix_messages: list[str] = []
-    skipped_fixes: list[str] = []
+    skipped_fixes: list[SkippedFix] = []
     fix_logs: list[str] = []
     pinned_by_file: dict[str, list[PinnedVulnerability]] = {}
     applied_fixes = 0
@@ -4315,21 +4453,21 @@ async def trivy_filesystem(
         skipped_fixes.extend(skipped)
         fix_logs.extend(logs)
 
-    fix_message: module_utils.HtmlMessage | None = None
-    lines = []
+    # The fix details are kept out of the pull request body: they are written to the job logs,
+    # linked from the body, and the skipped fixes are shown on the output page.
     if not auto_fix:
-        lines.append(
+        disabled_message = module_utils.HtmlMessage(
             "The automatic fixes are disabled by the `trivy.filesystem.auto-fix` configuration, "
-            "the fixable vulnerabilities are only reported."
+            "the fixable vulnerabilities are only reported.",
         )
-    lines.extend(f"Applied: {html.escape(message)}" for message in fix_messages)
-    lines.extend(f"Skipped: {html.escape(message)}" for message in skipped_fixes)
-    if lines or fix_logs:
-        html_body = "<br>\n".join(lines)
-        if fix_logs:
-            html_body += f"\n<pre>{html.escape('\n'.join(fix_logs[:200]))}</pre>"
-        fix_message = module_utils.HtmlMessage(html_body)
-        fix_message.title = "Trivy dependencies fix output"
+        disabled_message.title = "Auto-fix disabled"
+        result.append(disabled_message)
+    for message in fix_messages:
+        _LOGGER.info("Fix applied: %s", message)
+    for skipped_fix in skipped_fixes:
+        _LOGGER.info("Fix skipped: %s", skipped_fix.message())
+    if fix_logs:
+        _LOGGER.info("Fix commands output:\n%s", "\n".join(fix_logs[:200]))
 
     success = True
     vulnerabilities_after = vulnerabilities_before
@@ -4363,7 +4501,6 @@ async def trivy_filesystem(
 
     return TrivyFilesystemResult(
         messages=result,
-        fix_message=fix_message,
         short_messages=short_messages,
         success=success,
         vulnerabilities=vulnerabilities_after,

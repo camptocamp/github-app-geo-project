@@ -117,6 +117,7 @@ async def add_output(
                 access_type=access_type,
                 renderer=renderer,
                 renderer_data=serialize_renderer_data,
+                job_id=context.job_id,
                 updated_at=sqlalchemy.func.now(),
             ),
         )
@@ -133,6 +134,7 @@ async def add_output(
         name=name,
         renderer=renderer,
         renderer_data=serialize_renderer_data,
+        job_id=context.job_id,
     )
     context.session.add(output)
     await context.session.commit()

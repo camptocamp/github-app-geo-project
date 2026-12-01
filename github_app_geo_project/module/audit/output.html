@@ -22,6 +22,10 @@
   .audit-no-vulnerability {
     color: #28a745;
   }
+  .audit-fix-skipped {
+    font-size: 0.9em;
+    color: #6a737d;
+  }
 </style>
 
 {% if renderer_data %}
@@ -54,10 +58,26 @@ renderer_data['low_severity_vulnerabilities'] %}
     {% if vuln.is_upgradable %}<span class="audit-upgradable">[Upgradable]</span>{% endif %}
     <!---->
     {% if vuln.is_patchable %}<span class="audit-patchable">[Patch available]</span>{% endif %}
+    <!---->
+    {% if vuln.fix_skipped %}
+    <span class="audit-fix-skipped">[Fix skipped: {{ vuln.fix_skipped }}]</span>
+    {% endif %}
   </li>
   {% endfor %}
 </ul>
 {% endfor %}
+<!---->
+{% endif %}
+<!---->
+{% if renderer_data['skipped_fixes'] %}
+<details>
+  <summary>Skipped fixes ({{ renderer_data['skipped_fixes'] | length }})</summary>
+  <ul>
+    {% for skipped_fix in renderer_data['skipped_fixes'] %}
+    <li>{{ skipped_fix | replace('`', '') }}</li>
+    {% endfor %}
+  </ul>
+</details>
 <!---->
 {% endif %}
 <!---->

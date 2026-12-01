@@ -49,6 +49,7 @@ async def output_by_name_view(
             "repository": repository,
             "renderer": out.renderer,
             "renderer_data": out.renderer_data,
+            "job_id": out.job_id,
             "enumerate": enumerate,
         }
 

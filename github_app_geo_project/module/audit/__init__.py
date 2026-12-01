@@ -104,6 +104,8 @@ class _VulnerabilityStatus(BaseModel):
     """The reason the vulnerability is ignored (from .snyk file)."""
     id_url: str = ""
     """The URL of the vulnerability page for the main ID, empty for Snyk IDs."""
+    fix_skipped: str = ""
+    """The reason the automatic fix of this package was skipped, empty when none was planned."""
 
 
 class _OutputRendererData(BaseModel):
@@ -113,11 +115,14 @@ class _OutputRendererData(BaseModel):
     vulnerabilities: dict[str, list[_VulnerabilityStatus]]
     ignored_vulnerabilities: dict[str, list[_VulnerabilityStatus]]
     low_severity_vulnerabilities: dict[str, list[_VulnerabilityStatus]]
+    skipped_fixes: list[str] = []
+    """The full messages of the fixes that were not applied, kept out of the pull request body."""
 
 
 def _vulnerability_status(
     vulnerability: audit_utils.VulnerabilityData,
     reason: str = "",
+    fix_skipped: str = "",
 ) -> _VulnerabilityStatus:
     """Convert a Snyk vulnerability to the data stored in the output."""
     return _VulnerabilityStatus(
@@ -134,6 +139,7 @@ def _vulnerability_status(
         is_patchable=vulnerability.is_patchable,
         reason=reason,
         id_url=vulnerability.id_url,
+        fix_skipped=fix_skipped,
     )
 
 
@@ -261,11 +267,6 @@ def _dashboard_vuln_section_versions(issue_check: module_utils.DashboardIssue) -
     return versions
 
 
-def _details_markdown(summary: str, content: str) -> str:
-    """Build a collapsed markdown section, used for the raw fix command output."""
-    return f"<details>\n<summary>{summary}</summary>\n\n{content}\n\n</details>"
-
-
 def _vulnerability_identifiers(vulnerability: audit_utils.VulnerabilityData) -> list[str]:
     """Build the markdown links to the CVE and database pages of a vulnerability."""
     if vulnerability.id_url:
@@ -338,13 +339,21 @@ def _pinned_vulnerabilities_markdown(
     return "\n".join(lines)
 
 
-def _skipped_fixes_markdown(skipped_fixes: list[str]) -> str:
-    """Build the markdown list of the fixes that were not applied, with their reasons."""
-    if not skipped_fixes:
-        return ""
-    lines = ["## Fixes not applied", ""]
-    lines.extend(f"- {skipped}" for skipped in skipped_fixes)
-    return "\n".join(lines)
+def _finalize_pull_request_body(body_md: str, logs_url: str, output_url: str | None) -> str:
+    """
+    Append the fix details pointer and the links to the pull request body.
+
+    The applied and skipped fix details are no longer embedded in the body, they are written to
+    the job logs, linked here together with the output page.
+    """
+    links = f"[Logs]({logs_url})"
+    if output_url:
+        links += f" | [Output]({output_url})"
+    lines = [
+        "The details of the applied and skipped fixes are available in the job logs.",
+        links,
+    ]
+    return "\n\n".join([body_md, *lines]) if body_md else "\n\n".join(lines)
 
 
 async def _process_renovate(
@@ -539,7 +548,6 @@ async def _process_snyk_dpkg(
 
                 (
                     result,
-                    body,
                     short_message,
                     new_success,
                     file_vulnerabilities,
@@ -595,11 +603,7 @@ async def _process_snyk_dpkg(
                 if body_md:
                     body_md += "\n\n"
                 body_md += pinned_md
-            if body is not None:
-                if body_md:
-                    body_md += "\n\n"
-                body_md += _details_markdown(body.title or "Fix output", body.to_markdown())
-            del body
+            # The raw fix output is not embedded in the body anymore, it is written to the job logs.
             success &= new_success
             output_tool = await _process_error(
                 context,
@@ -695,10 +699,7 @@ async def _process_snyk_dpkg(
                     cwd,
                 )
 
-        body_md += "\n\n" if body_md else ""
-        body_md += f"[Logs]({logs_url})"
-        if output_tool.output_url:
-            body_md += f" | [Output]({output_tool.output_url})"
+        body_md = _finalize_pull_request_body(body_md, logs_url, output_tool.output_url)
 
         new_success, pr_messages, pull_request_url = await _create_pull_request_if_changes(
             branch,
@@ -866,16 +867,13 @@ async def _process_trivy_filesystem(
                 "installs the dependencies."
             ),
         )
-        skipped_md = _skipped_fixes_markdown(audit_result.skipped_fixes)
-        for part in (pinned_md, skipped_md):
-            if part:
-                body_md = f"{body_md}\n\n{part}" if body_md else part
-        if audit_result.fix_message is not None:
-            details = _details_markdown(
-                audit_result.fix_message.title or "Fix output",
-                audit_result.fix_message.to_markdown(),
-            )
-            body_md = f"{body_md}\n\n{details}" if body_md else details
+        if pinned_md:
+            body_md = f"{body_md}\n\n{pinned_md}" if body_md else pinned_md
+        # The fix details (applied, skipped with their reason, raw command output) are written to
+        # the job logs by `trivy_filesystem`, they are no longer embedded in the pull request body.
+        skipped_badges: dict[tuple[str, str], str] = {}
+        for skipped_fix in audit_result.skipped_fixes:
+            skipped_badges.setdefault((skipped_fix.file, skipped_fix.package_name), skipped_fix.badge())
 
         output_tool = await _process_error(
             context,
@@ -912,8 +910,15 @@ async def _process_trivy_filesystem(
                 else:
                     low_severity_vulns.setdefault(file_name, []).append(vuln)
 
+        def _fix_skipped(file_name: str, package_name: str) -> str:
+            """Get the badge of the fix skipped for a package, the file-level skip as fallback."""
+            return skipped_badges.get((file_name, package_name)) or skipped_badges.get((file_name, ""), "")
+
         vuln_data = {
-            file_name: [_vulnerability_status(vuln) for vuln in vulns]
+            file_name: [
+                _vulnerability_status(vuln, fix_skipped=_fix_skipped(file_name, vuln.package_name))
+                for vuln in vulns
+            ]
             for file_name, vulns in sorted(filtered_vulns.items())
         }
         ignored_data = {
@@ -927,7 +932,10 @@ async def _process_trivy_filesystem(
             for file_name, vulns in sorted(ignored_vulns.items())
         }
         low_severity_data = {
-            file_name: [_vulnerability_status(vuln) for vuln in vulns]
+            file_name: [
+                _vulnerability_status(vuln, fix_skipped=_fix_skipped(file_name, vuln.package_name))
+                for vuln in vulns
+            ]
             for file_name, vulns in sorted(low_severity_vulns.items())
         }
         output_renderer_data = _OutputRendererData(
@@ -935,6 +943,7 @@ async def _process_trivy_filesystem(
             vulnerabilities=vuln_data,
             ignored_vulnerabilities=ignored_data,
             low_severity_vulnerabilities=low_severity_data,
+            skipped_fixes=[skipped_fix.message() for skipped_fix in audit_result.skipped_fixes],
         )
 
         # Create the output even when everything was fixed, to have a stable output URL
@@ -952,10 +961,7 @@ async def _process_trivy_filesystem(
             f"output/{context.github_project.owner}/{context.github_project.repository}/{output_name}",
         )
 
-        body_md += "\n\n" if body_md else ""
-        body_md += f"[Logs]({logs_url})"
-        if output_tool.output_url:
-            body_md += f" | [Output]({output_tool.output_url})"
+        body_md = _finalize_pull_request_body(body_md, logs_url, output_tool.output_url)
 
         new_success, pr_messages, pull_request_url = await _create_pull_request_if_changes(
             branch,

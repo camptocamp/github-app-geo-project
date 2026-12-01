@@ -89,6 +89,12 @@ When updating from a previous version, the `job_log` table needs a new column:
 ALTER TABLE job_log ADD COLUMN css_style TEXT;
 ```
 
+And the `output` table needs the job that last updated it, to link the output pages to the job logs:
+
+```sql
+ALTER TABLE output ADD COLUMN job_id INTEGER;
+```
+
 ## Contributing
 
 Install the prek hooks:
