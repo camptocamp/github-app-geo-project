@@ -27,9 +27,9 @@
               "on-type": {
                 "title": "on-type",
                 "type": "string",
-                "description": "feature_branch, pull_request or all",
+                "description": "branch, pull_request or all",
                 "default": "all",
-                "enum": ["feature_branch", "pull_request", "all"]
+                "enum": ["branch", "pull_request", "all"]
               },
               "branch": {
                 "title": "branch",

@@ -55,7 +55,7 @@ r""" Default value of the field path 'git folder' """
 Git = TypedDict('Git', {
     # | on-type.
     # | 
-    # | feature_branch, pull_request or all
+    # | branch, pull_request or all
     # | 
     # | default: all
     'on-type': "OnType",
@@ -85,15 +85,15 @@ r""" Default value of the field path 'git on-type' """
 
 
 
-OnType = Literal['feature_branch'] | Literal['pull_request'] | Literal['all']
+OnType = Literal['branch'] | Literal['pull_request'] | Literal['all']
 r"""
 on-type.
 
-feature_branch, pull_request or all
+branch, pull_request or all
 
 default: all
 """
-ONTYPE_FEATURE_BRANCH: Literal['feature_branch'] = "feature_branch"
+ONTYPE_BRANCH: Literal['branch'] = "branch"
 r"""The values for the 'on-type' enum"""
 ONTYPE_PULL_REQUEST: Literal['pull_request'] = "pull_request"
 r"""The values for the 'on-type' enum"""

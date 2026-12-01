@@ -2,12 +2,15 @@
 
 """Tests for the clean module."""
 
+import base64
 import datetime as dt
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import anyio
+import githubkit_schemas
 import pytest
+import yaml
 
 from github_app_geo_project.module.clean import Clean, configuration
 from github_app_geo_project.module.utils import Message
@@ -240,7 +243,7 @@ async def test_clean_git_amend_and_push_when_folder_removed(tmp_path: Path) -> N
 @pytest.mark.asyncio
 async def test_clean_git_commit_message_when_not_amend(tmp_path: Path) -> None:
     clean_module = Clean()
-    context = _make_clean_context(["42"], event_type="feature_branch")
+    context = _make_clean_context(["42"], event_type="branch")
     git_config: configuration.Git = {"branch": "gh-pages", "folder": "refs/heads/{name}", "amend": False}
 
     clone_path = tmp_path / "repo"
@@ -267,6 +270,84 @@ async def test_clean_git_commit_message_when_not_amend(tmp_path: Path) -> None:
 
     assert commands == [
         ["git", "rm", "-r", "refs/heads/42"],
-        ["git", "commit", "-m", "Delete refs/heads/42 to clean feature_branch 42"],
+        ["git", "commit", "-m", "Delete refs/heads/42 to clean branch 42"],
         ["git", "push", "origin", "HEAD:refs/heads/gh-pages"],
     ]
+
+
+def test_get_actions_closed_pull_request() -> None:
+    clean_module = Clean()
+    context = MagicMock()
+    context.module_event_name = "pull_request"
+    context.github_event_data = {"number": 42}
+    event_data = MagicMock()
+    event_data.action = "closed"
+    event_data.number = 42
+    event_data.pull_request = MagicMock()
+    event_data.pull_request.head = MagicMock()
+    event_data.pull_request.head.ref = "feature"
+    with patch("githubkit.webhooks.parse_obj", return_value=event_data):
+        actions = clean_module.get_actions(context)
+    assert [action.data.type for action in actions] == ["pull_request"]
+    assert [action.data.names for action in actions] == [["42", "feature"]]
+
+
+def test_get_actions_opened_pull_request() -> None:
+    clean_module = Clean()
+    context = MagicMock()
+    context.module_event_name = "pull_request"
+    context.github_event_data = {"number": 42}
+    event_data = MagicMock()
+    event_data.action = "opened"
+    with patch("githubkit.webhooks.parse_obj", return_value=event_data):
+        assert clean_module.get_actions(context) == []
+
+
+def test_get_actions_delete_branch() -> None:
+    clean_module = Clean()
+    context = MagicMock()
+    context.module_event_name = "delete"
+    context.github_event_data = {"ref": "feature", "ref_type": "branch"}
+    event_data = MagicMock(ref_type="branch", ref="feature")
+    with patch("githubkit.webhooks.parse_obj", return_value=event_data) as parse_obj:
+        actions = clean_module.get_actions(context)
+    parse_obj.assert_called_once_with("delete", {"ref": "feature", "ref_type": "branch"})
+    assert [action.data.type for action in actions] == ["branch"]
+    assert [action.data.names for action in actions] == [["feature"]]
+
+
+def test_get_actions_delete_tag() -> None:
+    clean_module = Clean()
+    context = MagicMock()
+    context.module_event_name = "delete"
+    context.github_event_data = {"ref": "v1.0.0", "ref_type": "tag"}
+    event_data = MagicMock(ref_type="tag", ref="v1.0.0")
+    with patch("githubkit.webhooks.parse_obj", return_value=event_data):
+        assert clean_module.get_actions(context) == []
+
+
+@pytest.mark.asyncio
+async def test_clean_docker_deleted_branch_versions_type_matching() -> None:
+    clean_module = Clean()
+    context = _make_clean_context(["2.9"], event_type="branch")
+    publish_config = {
+        "docker": {
+            "repository": {
+                "github": {"host": "ghcr.io", "versions_type": ["stabilization_branch"]},
+                "releases": {"host": "ghcr.io", "versions_type": ["tag"]},
+            },
+            "images": [{"name": "camptocamp/img", "tags": ["{version}-latest"]}],
+        },
+    }
+    content_file = MagicMock(spec=githubkit_schemas.latest.models.ContentFile)
+    content_file.content = base64.b64encode(yaml.dump(publish_config).encode("utf-8")).decode("utf-8")
+    response = MagicMock()
+    response.parsed_data = content_file
+    context.github_project.aio_github.rest.repos.async_get_content = AsyncMock(return_value=response)
+
+    with patch.object(Clean, "_clean_ghcr_image", new=AsyncMock()) as clean_image:
+        await clean_module._clean_docker(context)
+
+    # The repository publishing the stabilization branch images is cleaned,
+    # the repository publishing only the tag images is skipped.
+    clean_image.assert_awaited_once_with("camptocamp/img", "2.9-latest", context.github_project)
