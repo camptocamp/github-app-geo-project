@@ -5,8 +5,8 @@
 import asyncio
 import base64
 import datetime as dt
-import html as html_module
 import json
+import logging
 import os
 import re
 import tempfile
@@ -27,8 +27,8 @@ from github_app_geo_project.module.audit import (
     Audit,
     _create_pull_request_if_changes,
     _dashboard_vuln_section_versions,
-    _details_markdown,
     _EventData,
+    _finalize_pull_request_body,
     _fixed_vulnerabilities_markdown,
     _IntermediateStatus,
     _OutputRendererData,
@@ -2261,16 +2261,25 @@ def test_pinned_vulnerabilities_markdown_empty() -> None:
     assert _pinned_vulnerabilities_markdown({}) == ""
 
 
-def test_details_markdown() -> None:
-    """The raw fix output is rendered in a collapsed markdown section."""
-    assert _details_markdown("snyk fix output", "Done") == (
-        "<details>\n<summary>snyk fix output</summary>\n\nDone\n\n</details>"
+def test_finalize_pull_request_body() -> None:
+    """The pull request body ends with the fix details pointer and the logs and output links."""
+    body = _finalize_pull_request_body("## Fixed vulnerabilities", "https://example.com/logs/1", None)
+    assert body == (
+        "## Fixed vulnerabilities\n\n"
+        "The details of the applied and skipped fixes are available in the job logs.\n\n"
+        "[Logs](https://example.com/logs/1)"
     )
+    body = _finalize_pull_request_body("", "https://example.com/logs/1", "https://example.com/output/x")
+    assert body.endswith("[Logs](https://example.com/logs/1) | [Output](https://example.com/output/x)")
 
 
 def test_vulnerability_status() -> None:
     """The Snyk vulnerability is fully converted to the data stored in the output."""
-    status = _vulnerability_status(_vulnerability(), "Not compatible with the used Poetry version")
+    status = _vulnerability_status(
+        _vulnerability(),
+        "Not compatible with the used Poetry version",
+        fix_skipped="upgrade to 4.0.0: version solving failed",
+    )
 
     assert status.model_dump() == {
         "file": "pyproject.toml",
@@ -2286,6 +2295,7 @@ def test_vulnerability_status() -> None:
         "is_patchable": False,
         "reason": "Not compatible with the used Poetry version",
         "id_url": "",
+        "fix_skipped": "upgrade to 4.0.0: version solving failed",
     }
 
 
@@ -2300,9 +2310,6 @@ async def test_process_snyk_pull_request_body() -> None:
     context.github_project.repository = "tilecloud-chain"
     context.service_url = "https://example.com/"
     context.job_id = 123
-
-    fix_output = module_utils.AnsiMessage("1 items were successfully fixed")
-    fix_output.title = "snyk fix output"
 
     with tempfile.TemporaryDirectory() as tmpdirname:
         clone_path = Path(tmpdirname) / "repo"
@@ -2320,7 +2327,6 @@ async def test_process_snyk_pull_request_body() -> None:
                 new=AsyncMock(
                     return_value=(
                         [],
-                        fix_output,
                         ["1 high vulnerabilities can be fixed"],
                         True,
                         {},
@@ -2373,8 +2379,10 @@ async def test_process_snyk_pull_request_body() -> None:
     assert "## Fixes applied (pins added to requirements files)" in body_md
     assert "`filelock` `3.32.7` in `ci/requirements.txt`" in body_md
     assert "pinned to `4.2.1`" in body_md
-    assert "<summary>snyk fix output</summary>" in body_md
-    assert "1 items were successfully fixed" in body_md
+    # The raw fix output is no longer embedded in the body, it is available in the job logs
+    assert "<summary>" not in body_md
+    assert "1 items were successfully fixed" not in body_md
+    assert "The details of the applied and skipped fixes are available in the job logs." in body_md
     assert body_md.endswith(
         "[Logs](https://example.com/logs/123) | "
         "[Output](https://example.com/output/camptocamp/tilecloud-chain/snyk-1.21)",
@@ -2393,9 +2401,6 @@ async def test_process_snyk_pull_request_transversal_status() -> None:
     context.service_url = "https://example.com/"
     context.job_id = 123
 
-    fix_output = module_utils.AnsiMessage("1 items were successfully fixed")
-    fix_output.title = "snyk fix output"
-
     intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
     with tempfile.TemporaryDirectory() as tmpdirname:
         clone_path = Path(tmpdirname) / "repo"
@@ -2413,7 +2418,6 @@ async def test_process_snyk_pull_request_transversal_status() -> None:
                 new=AsyncMock(
                     return_value=(
                         [],
-                        fix_output,
                         ["1 high vulnerabilities can be fixed"],
                         True,
                         {},
@@ -2483,7 +2487,7 @@ async def test_process_snyk_branch_ghci_configuration() -> None:
                 audit_utils,
                 "snyk",
                 new=AsyncMock(
-                    return_value=([], None, ["1 high vulnerabilities can be fixed"], True, {}, {}, {}),
+                    return_value=([], ["1 high vulnerabilities can be fixed"], True, {}, {}, {}),
                 ),
             ) as mock_snyk,
             patch.object(audit_utils, "snyk_test_ignored", new=AsyncMock(return_value={})),
@@ -3341,9 +3345,10 @@ def test_build_dependency_fix_plans() -> None:
         ("poetry.lock", "urllib3", "2.6.0"),
         ("requirements.txt", "django", "4.0"),
     ]
-    assert any("Pipfile.lock" in reason and "unsupported" in reason for reason in skipped)
-    assert any("yarn.lock" in reason and "unsupported" in reason for reason in skipped)
-    assert any("black" in reason and "files-no-fix" in reason for reason in skipped)
+    messages = [skipped_fix.message() for skipped_fix in skipped]
+    assert any("Pipfile.lock" in message and "unsupported" in message for message in messages)
+    assert any("yarn.lock" in message and "unsupported" in message for message in messages)
+    assert any("black" in message and "files-no-fix" in message for message in messages)
 
 
 def test_find_and_apply_temp_poetry_constraint_classic() -> None:
@@ -3485,8 +3490,9 @@ async def test_filter_python_incompatible_plans() -> None:
         kept, skipped = await audit_utils.filter_python_incompatible_plans(plans, "3.9")
     assert [plan.package_name for plan in kept] == ["postcss", "urllib3"]
     assert len(skipped) == 1
-    assert "black" in skipped[0]
-    assert "Python 3.9" in skipped[0]
+    assert skipped[0].file == "poetry.lock"
+    assert "black" in skipped[0].message()
+    assert "Python 3.9" in skipped[0].message()
 
     kept, skipped = await audit_utils.filter_python_incompatible_plans(plans, "")
     assert len(kept) == 3
@@ -3577,7 +3583,8 @@ async def test_fix_poetry_project_version_solving_failed(tmp_path: Path) -> None
             anyio.Path(str(tmp_path)), "", [plan], os.environ.copy()
         )
     assert applied == []
-    assert "version solving failed" in skipped[0]
+    assert "version solving failed" in skipped[0].message()
+    assert skipped[0].file == "poetry.lock"
     assert pyproject.read_text(encoding="utf-8") == pyproject_content
     assert lock.read_text(encoding="utf-8") == lock_content
 
@@ -3604,7 +3611,7 @@ async def test_fix_poetry_project_constraint_too_strict(tmp_path: Path) -> None:
             anyio.Path(str(tmp_path)), "", [plan], os.environ.copy()
         )
     assert applied == []
-    assert "does not allow it" in skipped[0]
+    assert "does not allow it" in skipped[0].message()
 
 
 @pytest.mark.asyncio
@@ -3667,7 +3674,9 @@ async def test_fix_requirements_files(tmp_path: Path) -> None:
         _applied, skipped, _pinned = await audit_utils._fix_requirements_files(
             anyio.Path(str(tmp_path)), plans, os.environ.copy(), []
         )
-    assert "reverted" in skipped[0]
+    assert skipped[0].package_name == ""
+    assert skipped[0].file == "requirements.txt"
+    assert "reverted" in skipped[0].message()
     assert requirements.read_text(encoding="utf-8") == original
 
 
@@ -3759,7 +3768,9 @@ async def test_fix_npm_project(tmp_path: Path) -> None:
             anyio.Path(str(tmp_path)), "", plans, os.environ.copy()
         )
     assert applied == []
-    assert skipped == ["`.`: `npm audit fix` failed, the files are reverted"]
+    assert [skipped_fix.message() for skipped_fix in skipped] == [
+        "postcss 8.4.31 in `package-lock.json`: `npm audit fix` failed, the files are reverted",
+    ]
     assert lock.read_text(encoding="utf-8") == original_lock
     assert package_json.read_text(encoding="utf-8") == original_json
 
@@ -3768,7 +3779,7 @@ async def test_fix_npm_project(tmp_path: Path) -> None:
             anyio.Path(str(tmp_path)), "", plans, os.environ.copy()
         )
     assert applied == []
-    assert "no fix inside the current ranges" in skipped[0]
+    assert "no fix inside the current ranges" in skipped[0].message()
 
     missing = tmp_path / "sub"
     missing.mkdir()
@@ -3778,11 +3789,11 @@ async def test_fix_npm_project(tmp_path: Path) -> None:
         )
     not_run.assert_not_awaited()
     assert applied == []
-    assert "does not exist anymore" in skipped[0]
+    assert "does not exist anymore" in skipped[0].message()
 
 
 @pytest.mark.asyncio
-async def test_trivy_filesystem_npm_flow(tmp_path: Path) -> None:
+async def test_trivy_filesystem_npm_flow(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """The npm plans are fixed with npm audit fix after selecting the Node.js version with fnm."""
     (tmp_path / "frontend").mkdir()
     before = [
@@ -3812,6 +3823,7 @@ async def test_trivy_filesystem_npm_flow(tmp_path: Path) -> None:
                 ),
             ),
         ) as mock_fix,
+        caplog.at_level(logging.INFO, logger="github_app_geo_project.module.audit.utils"),
     ):
         result = await audit_utils.trivy_filesystem(
             "1.0",
@@ -3825,15 +3837,15 @@ async def test_trivy_filesystem_npm_flow(tmp_path: Path) -> None:
     assert mock_fix.await_args.args[1] == "frontend"
     assert result.success
     assert result.skipped_fixes == []
-    fix_html = html_module.unescape(result.fix_message.html)
-    assert "Applied: postcss 8.4.31" in fix_html
-    assert "npm audit fix log" in fix_html
+    # The fix details go to the job logs, not to the pull request body
+    assert "Fix applied: postcss 8.4.31" in caplog.text
+    assert "npm audit fix log" in caplog.text
     assert "1 high vulnerabilities" in result.short_messages
     assert "1 vulnerability fixed" in result.short_messages
 
 
 @pytest.mark.asyncio
-async def test_trivy_filesystem_flow(tmp_path: Path) -> None:
+async def test_trivy_filesystem_flow(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """The dependencies audit fixes the lock, rescans and reports the fixed vulnerabilities."""
     before = [
         _dependency_vulnerability(),
@@ -3849,9 +3861,21 @@ async def test_trivy_filesystem_flow(tmp_path: Path) -> None:
             audit_utils,
             "_fix_poetry_project",
             new=AsyncMock(
-                return_value=(["urllib3 1.22 -> 2.2.2 in `poetry.lock`"], [], ["poetry lock log"]),
+                return_value=(
+                    ["urllib3 1.22 -> 2.2.2 in `poetry.lock`"],
+                    [
+                        audit_utils.SkippedFix(
+                            file="poetry.lock",
+                            package_name="django",
+                            package_version="3.2.0",
+                            reason="no fixed version available",
+                        )
+                    ],
+                    ["poetry lock log"],
+                ),
             ),
         ) as mock_fix,
+        caplog.at_level(logging.INFO, logger="github_app_geo_project.module.audit.utils"),
     ):
         result = await audit_utils.trivy_filesystem(
             "1.0",
@@ -3868,12 +3892,16 @@ async def test_trivy_filesystem_flow(tmp_path: Path) -> None:
         "CVE-MED",
     ]
     assert result.vulnerabilities == {}
-    assert result.skipped_fixes == []
-    fix_html = html_module.unescape(result.fix_message.html)
-    assert "Applied: urllib3 1.22 -> 2.2.2" in fix_html
-    assert "poetry lock log" in fix_html
+    assert [skipped_fix.message() for skipped_fix in result.skipped_fixes] == [
+        "django 3.2.0 in `poetry.lock`: no fixed version available",
+    ]
+    # The fix details go to the job logs, not to the pull request body
+    assert "Fix applied: urllib3 1.22 -> 2.2.2" in caplog.text
+    assert "Fix skipped: django 3.2.0 in `poetry.lock`: no fixed version available" in caplog.text
+    assert "poetry lock log" in caplog.text
     assert "1 high vulnerabilities" in result.short_messages
     assert "2 vulnerabilities fixed" in result.short_messages
+    assert "1 fixes skipped" in result.short_messages
 
 
 @pytest.mark.asyncio
@@ -3899,8 +3927,30 @@ async def test_trivy_filesystem_auto_fix_disabled(tmp_path: Path) -> None:
     mock_fix.assert_not_awaited()
     assert result.success
     assert result.fixed_vulnerabilities == {}
-    assert "auto-fix" in result.fix_message.html
+    assert any(message.title == "Auto-fix disabled" for message in result.messages)
     assert len(result.vulnerabilities["poetry.lock"]) == 1
+
+
+def test_skipped_fix_message_and_badge() -> None:
+    """The skipped fix message is the full log line, the badge is the short output annotation."""
+    skipped_fix = audit_utils.SkippedFix(
+        file="poetry.lock",
+        package_name="urllib3",
+        package_version="1.26.20",
+        target_version="2.8.0",
+        reason="version solving failed, the fixed version is not installable with the other constraints",
+    )
+    assert skipped_fix.message() == (
+        "urllib3 1.26.20 -> 2.8.0 in `poetry.lock`:"
+        " version solving failed, the fixed version is not installable with the other constraints"
+    )
+    assert skipped_fix.badge() == (
+        "upgrade to 2.8.0: version solving failed,"
+        " the fixed version is not installable with the other constraints"
+    )
+    file_level = audit_utils.SkippedFix(file="requirements.txt", reason="the fixes do not resolve")
+    assert file_level.message() == "in `requirements.txt`: the fixes do not resolve"
+    assert file_level.badge() == "the fixes do not resolve"
 
 
 @pytest.mark.asyncio
@@ -4105,7 +4155,7 @@ async def test_fix_gradle_projects_inline_failure_reverts(tmp_path: Path) -> Non
             anyio.Path(str(tmp_path)), [plan], os.environ.copy()
         )
     assert applied == []
-    assert any("--write-locks failed, reverted" in reason for reason in skipped)
+    assert any("--write-locks failed, reverted" in skipped_fix.message() for skipped_fix in skipped)
     assert build.read_text(encoding="utf-8") == original
 
 
@@ -4123,7 +4173,7 @@ async def test_fix_gradle_projects_no_wrapper(tmp_path: Path) -> None:
         anyio.Path(str(tmp_path)), [plan], os.environ.copy()
     )
     assert applied == []
-    assert any("no Gradle wrapper" in reason for reason in skipped)
+    assert any("no Gradle wrapper" in skipped_fix.message() for skipped_fix in skipped)
 
 
 def _make_bootstrap_run_timeout(
@@ -4333,17 +4383,27 @@ async def test_process_trivy_filesystem_flow() -> None:
         trivy_id="CVE-2099-9999",
         fixed_versions=["6.0"],
     )
-    fix_message = module_utils.HtmlMessage("Applied: requests 2.19.0 -&gt; 2.20.0")
-    fix_message.title = "Trivy dependencies fix output"
     audit_result = audit_utils.TrivyFilesystemResult(
         messages=[],
-        fix_message=fix_message,
-        short_messages=["1 high vulnerabilities", "1 vulnerability fixed", "1 fixes skipped"],
+        short_messages=["1 high vulnerabilities", "1 vulnerability fixed", "2 fixes skipped"],
         success=True,
         vulnerabilities={"poetry.lock": [remaining]},
         fixed_vulnerabilities={"requirements.txt": [fixed]},
         pinned_vulnerabilities={},
-        skipped_fixes=["pyyaml in `Pipfile.lock`: not auto-fixable, unsupported file type"],
+        skipped_fixes=[
+            audit_utils.SkippedFix(
+                file="poetry.lock",
+                package_name="urllib3",
+                package_version="1.22",
+                target_version="2.8.0",
+                reason="version solving failed",
+            ),
+            audit_utils.SkippedFix(
+                file="Pipfile.lock",
+                package_name="pyyaml",
+                reason="not auto-fixable, unsupported file type",
+            ),
+        ],
     )
 
     issue_check = module_utils.DashboardIssue("")
@@ -4392,7 +4452,7 @@ async def test_process_trivy_filesystem_flow() -> None:
     assert short_message[:3] == [
         "1 high vulnerabilities",
         "1 vulnerability fixed",
-        "1 fixes skipped",
+        "2 fixes skipped",
     ]
 
     mock_add_output.assert_awaited_once()
@@ -4401,7 +4461,16 @@ async def test_process_trivy_filesystem_flow() -> None:
     assert call.args[2] == "trivy-filesystem-1.2"
     renderer_data = call.kwargs["renderer_data"]
     assert renderer_data.vulnerabilities["poetry.lock"][0].snyk_id == "CVE-2023-45803"
+    # The skipped fix of the remaining vulnerability is shown as a badge on the output page
+    assert (
+        renderer_data.vulnerabilities["poetry.lock"][0].fix_skipped
+        == "upgrade to 2.8.0: version solving failed"
+    )
     assert renderer_data.ignored_vulnerabilities["requirements.txt"][0].snyk_id == "CVE-2099-9999"
+    assert renderer_data.skipped_fixes == [
+        "urllib3 1.22 -> 2.8.0 in `poetry.lock`: version solving failed",
+        "pyyaml in `Pipfile.lock`: not auto-fixable, unsupported file type",
+    ]
 
     mock_create_pr.assert_awaited_once()
     args = mock_create_pr.await_args.args
@@ -4411,11 +4480,15 @@ async def test_process_trivy_filesystem_flow() -> None:
     body = args[3]
     assert "## Fixed vulnerabilities" in body
     assert "requests" in body
-    assert "## Fixes not applied" in body
-    assert "unsupported file type" in body
-    assert "Applied: requests 2.19.0 -> 2.20.0" in body
-    assert "[Logs](https://example.com/logs/42)" in body
-    assert "[Output](https://example.com/output/owner/repo/trivy-filesystem-1.2)" in body
+    # The skipped fixes and the raw fix output are no longer embedded in the body, they are in the logs
+    assert "## Fixes not applied" not in body
+    assert "unsupported file type" not in body
+    assert "Applied: requests" not in body
+    assert "<details>" not in body
+    assert "The details of the applied and skipped fixes are available in the job logs." in body
+    assert body.endswith(
+        "[Logs](https://example.com/logs/42) | [Output](https://example.com/output/owner/repo/trivy-filesystem-1.2)",
+    )
 
     types = intermediate_status.status.types
     assert "Trivy filesystem check/fix 1.2" in types

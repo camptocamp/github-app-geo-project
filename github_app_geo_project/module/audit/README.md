@@ -177,17 +177,22 @@ otherwise the locked build fails on the resolution drift.
 
 The fixes are pushed to the `ghci/audit/trivy-filesystem/<version>` branch with auto-merge enabled, and
 the pull request body contains the `Fixed vulnerabilities` section (confirmed by the rescan), the
-`Fixes applied (pins added to requirements files)` section, the `Fixes not applied` section with the
-reason of each skipped fix, the raw fix output and the `Logs`/`Output` links. The ignored
-vulnerabilities are displayed with the reason read from the `.trivyignore.yaml` files; note that the
-Snyk ignores (`.snyk` files) do not apply to this scan, they must be duplicated into a
-`.trivyignore.yaml` file (with `id`, `reason` and optionally `expire`).
+`Fixes applied (pins added to requirements files)` section and the `Logs`/`Output` links. The applied
+fixes, the skipped fixes with their reason and the raw fix command output are **not** embedded in the
+body: they are written to the job logs, linked from the body. The same applies to the Snyk audit pull
+requests. The ignored vulnerabilities are displayed with the reason read from the `.trivyignore.yaml`
+files; note that the Snyk ignores (`.snyk` files) do not apply to this scan, they must be duplicated
+into a `.trivyignore.yaml` file (with `id`, `reason` and optionally `expire`).
 
 Every `trivy-filesystem (<version>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-filesystem-<version>` page, listing the remaining and the ignored
 vulnerabilities with their CVE links, and the transversal dashboard gets a
-`Trivy filesystem check/fix <version>` entry. When `trivy.filesystem.auto-fix` is set to `false`, the
-vulnerabilities are only reported, no pull request (fix or locking bootstrap) is created.
+`Trivy filesystem check/fix <version>` entry. A remaining vulnerability whose automatic fix was
+attempted but skipped is annotated on the page with the reason (for example a fixed release requiring
+a newer Python than the branch), and a collapsed `Skipped fixes` section lists all the skipped fixes of
+the run. The output page header links the job logs of the last run. When `trivy.filesystem.auto-fix` is
+set to `false`, the vulnerabilities are only reported, no pull request (fix or locking bootstrap) is
+created.
 
 #### Container Images Scan (Trivy)
 
