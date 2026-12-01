@@ -211,9 +211,9 @@ RUN curl --location --fail --silent --show-error \
     && mkdir --parents /var/www/.cache/trivy \
     && chown --recursive 33:33 /var/www/.cache
 
-ARG COSIGN_VERSION=v3.1.4
+ARG COSIGN_VERSION=v3.1.2
 # renovate: datasource=github-release-attachments depName=sigstore/cosign packageName=sigstore/cosign
-ARG COSIGN_SHA256=424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
+ARG COSIGN_SHA256=f7622ed3cf22e55e1ae6377c080979ff77a22da9981c11df222a2e444991e7cf
 RUN curl --location --fail --silent --show-error \
         --output=/tmp/cosign \
         "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
