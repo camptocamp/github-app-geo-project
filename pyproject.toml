@@ -43,7 +43,7 @@ sentry-sdk = "2.73.0"
 lxml-html-clean = "0.4.6"
 tag-publish = "1.3.5"
 aiohttp = "3.14.5"
-githubkit = { version = "0.16.1", extras = ["auth-app"] }
+githubkit = { version = "0.17.1", extras = ["auth-app"] }
 githubkit-schemas = "26.10.21"
 aiomonitor = "0.7.1"
 sqlalchemy = {extras = ["asyncio"], version = "2.1.6"}
