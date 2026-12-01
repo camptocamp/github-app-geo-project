@@ -98,6 +98,7 @@ jobs:
     timeout-minutes: 10
     needs:
       - main
+    if: always()
     permissions:
       contents: read
       packages: write
