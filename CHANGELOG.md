@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03
+
+### Changed
+
+- **Audit**: The Trivy pull request scan also supports `.github/trivyignore.yaml`: when `audit.trivy.pull-request.ignore-file` is not configured, it is used as a fallback if `.github/.trivyignore.yaml` does not exist in the pull request.
+
 ## 2026-12-01
 
 ### Changed

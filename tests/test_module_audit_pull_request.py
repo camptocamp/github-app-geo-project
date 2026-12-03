@@ -202,6 +202,53 @@ async def test_scan_without_ignore_file_or_dockerfile() -> None:
 
 
 @pytest.mark.asyncio
+async def test_scan_ignore_file_fallback() -> None:
+    """`.github/trivyignore.yaml` is used when the dotted default file does not exist."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        worktree_path = Path(tmpdirname) / "repo"
+        github_dir = worktree_path / ".github"
+        github_dir.mkdir(parents=True)
+        (github_dir / "trivyignore.yaml").write_text("ignores: []\n")
+
+        _succeeded, _action_required, _summary, commands = await _run_scan(worktree_path, _fs_report([]))
+
+    assert f"--ignorefile={worktree_path / '.github/trivyignore.yaml'}" in commands[0]
+
+
+@pytest.mark.asyncio
+async def test_scan_ignore_file_dotted_priority() -> None:
+    """The dotted default file wins when both ignore files exist."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        worktree_path = Path(tmpdirname) / "repo"
+        github_dir = worktree_path / ".github"
+        github_dir.mkdir(parents=True)
+        (github_dir / ".trivyignore.yaml").write_text("ignores: []\n")
+        (github_dir / "trivyignore.yaml").write_text("ignores: []\n")
+
+        _succeeded, _action_required, _summary, commands = await _run_scan(worktree_path, _fs_report([]))
+
+    assert f"--ignorefile={worktree_path / '.github/.trivyignore.yaml'}" in commands[0]
+
+
+@pytest.mark.asyncio
+async def test_scan_ignore_file_explicit_no_fallback() -> None:
+    """An explicitly configured ignore file does not fall back to the alternative name."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        worktree_path = Path(tmpdirname) / "repo"
+        github_dir = worktree_path / ".github"
+        github_dir.mkdir(parents=True)
+        (github_dir / "trivyignore.yaml").write_text("ignores: []\n")
+
+        _succeeded, _action_required, _summary, commands = await _run_scan(
+            worktree_path,
+            _fs_report([]),
+            config={"ignore-file": ".github/.trivyignore.yaml"},
+        )
+
+    assert not any(argument.startswith("--ignorefile=") for argument in commands[0])
+
+
+@pytest.mark.asyncio
 async def test_scan_config_targets_glob() -> None:
     """The config targets are glob patterns matched recursively, sorted, non-files ignored."""
     with tempfile.TemporaryDirectory() as tmpdirname:
