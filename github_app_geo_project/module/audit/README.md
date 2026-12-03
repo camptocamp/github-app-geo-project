@@ -315,9 +315,12 @@ Every `opened`, `reopened` or `synchronize` pull request event spawns a
   also covers the pull requests opened from a fork.
 - `trivy fs --scanners=<scanners> --severity=<severity> --format=json .` scans the whole tree
   for the configured scanners (`secret` and `misconfig` by default).
-- `trivy config <file> --severity=<severity> --format=json` runs on every file of the pull
-  request matching one of the `config-targets` glob patterns, matched recursively from the root
-  of the repository (`Dockerfile*` and `Containerfile*` by default).
+- `trivy config --severity=<severity> --format=json .` runs once on the whole tree, so the
+  findings carry the repository-relative path of their file and the `paths` entries of the
+  ignore file match (Trivy reports only the base name when a single file is scanned). The
+  findings are then reported per file, for the files matching one of the `config-targets` glob
+  patterns, matched recursively from the root of the repository (`Dockerfile*` and
+  `Containerfile*` by default).
 - The `--ignorefile` argument is added with the configured `ignore-file` path
   (`.github/.trivyignore.yaml` by default, in `audit.trivy.pull-request`) only if the file
   exists in the pull request. When `ignore-file` is not configured, `.github/trivyignore.yaml`

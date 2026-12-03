@@ -724,7 +724,7 @@ TrivyPullRequestConfiguration = TypedDict('TrivyPullRequestConfiguration', {
     'ignore-file': str,
     # | Trivy config targets.
     # | 
-    # | The glob patterns of the files scanned with the `trivy config` command, matched recursively from the root of the repository
+    # | The glob patterns of the files reported from the whole tree `trivy config` scan, matched recursively from the root of the repository
     # | 
     # | default:
     # |   - Dockerfile*

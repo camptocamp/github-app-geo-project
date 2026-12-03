@@ -95,9 +95,9 @@ def _misconfiguration_findings(result: dict[str, Any], target: str) -> list[Find
     return findings
 
 
-def parse_findings(stdout: str) -> list[Finding] | None:
+def parse_findings_by_target(stdout: str) -> dict[str, list[Finding]] | None:
     """
-    Parse the findings of a ``trivy --format=json`` output.
+    Parse the findings of a ``trivy --format=json`` output, grouped by result target.
 
     Returns ``None`` if the output is not a valid Trivy JSON report.
     """
@@ -111,15 +111,28 @@ def parse_findings(stdout: str) -> list[Finding] | None:
         return None
     results = report.get("Results")
     if not isinstance(results, list):
-        return []
-    findings: list[Finding] = []
+        return {}
+    findings: dict[str, list[Finding]] = {}
     for result in results:
         if not isinstance(result, dict):
             continue
         target = str(result.get("Target", ""))
-        findings.extend(_secret_findings(result, target))
-        findings.extend(_misconfiguration_findings(result, target))
+        target_findings = findings.setdefault(target, [])
+        target_findings.extend(_secret_findings(result, target))
+        target_findings.extend(_misconfiguration_findings(result, target))
     return findings
+
+
+def parse_findings(stdout: str) -> list[Finding] | None:
+    """
+    Parse the findings of a ``trivy --format=json`` output.
+
+    Returns ``None`` if the output is not a valid Trivy JSON report.
+    """
+    findings_by_target = parse_findings_by_target(stdout)
+    if findings_by_target is None:
+        return None
+    return [finding for target_findings in findings_by_target.values() for finding in target_findings]
 
 
 def _report_lines(label: str, ok: bool, findings: list[Finding]) -> list[str]:
@@ -164,12 +177,36 @@ async def _scan(
     return True, findings
 
 
+async def _scan_grouped(
+    command: list[str],
+    env: dict[str, str],
+    cwd: anyio.Path,
+) -> tuple[bool, dict[str, list[Finding]]]:
+    """Run one Trivy command and parse its findings grouped by target, without failing on the findings."""
+    stdout, success, _message = await module_utils.run_timeout(
+        command,
+        env,
+        settings.audit.timeouts.trivy_pull_request,
+        f"Trivy scan {' '.join(command[1:3])}",
+        f"Trivy scan failed {' '.join(command[1:3])}",
+        f"Trivy scan timeout {' '.join(command[1:3])}",
+        cwd,
+        error=False,
+    )
+    if not success or stdout is None:
+        return False, {}
+    findings = parse_findings_by_target(stdout)
+    if findings is None:
+        return False, {}
+    return True, findings
+
+
 async def _config_targets(worktree: anyio.Path, patterns: list[str]) -> list[str]:
     """
     Expand the glob patterns of the config targets into the existing files of the worktree.
 
     Each pattern is matched recursively from the root of the worktree; the returned paths are
-    relative to the worktree, deduplicated (a file matched by several patterns is scanned once)
+    relative to the worktree, deduplicated (a file matched by several patterns is reported once)
     and sorted.
     """
     targets: set[str] = set()
@@ -220,47 +257,46 @@ async def scan(
                 break
         arguments.append(f"--severity={severity}")
 
-        scans: list[tuple[list[str], str]] = [
-            (
-                [
-                    "trivy",
-                    "fs",
-                    f"--scanners={','.join(scanners)}",
-                    *arguments,
-                    "--format=json",
-                    "--exit-code=0",
-                    ".",
-                ],
-                "trivy fs",
-            ),
-        ]
-        config_scans = 0
-        for target in await _config_targets(worktree, config_targets):
-            scans.append(
-                (
-                    [
-                        "trivy",
-                        "config",
-                        *arguments,
-                        "--format=json",
-                        "--exit-code=0",
-                        target,
-                    ],
-                    f"trivy config {target}",
-                ),
+        ok, findings = await _scan(
+            [
+                "trivy",
+                "fs",
+                f"--scanners={','.join(scanners)}",
+                *arguments,
+                "--format=json",
+                "--exit-code=0",
+                ".",
+            ],
+            env,
+            worktree,
+        )
+        succeeded = succeeded and ok
+        total_findings += len(findings)
+        messages.extend(_report_lines("trivy fs", ok, findings))
+
+        targets = await _config_targets(worktree, config_targets)
+        if targets:
+            # The whole tree is scanned in one command: when Trivy scans a single file it
+            # reports its base name as the result target, and the `paths` entries of the
+            # ignore file, relative to the repository root, would never match.
+            ok, findings_by_target = await _scan_grouped(
+                ["trivy", "config", *arguments, "--format=json", "--exit-code=0", "."],
+                env,
+                worktree,
             )
-            config_scans += 1
-        if config_targets and not config_scans:
+            succeeded = succeeded and ok
+            if not ok:
+                messages.extend(_report_lines("trivy config", ok, []))
+            else:
+                for target in targets:
+                    findings = findings_by_target.get(target, [])
+                    total_findings += len(findings)
+                    messages.extend(_report_lines(f"trivy config {target}", ok, findings))
+        elif config_targets:
             messages.append(
                 f"**`trivy config`**: :heavy_check_mark: Skipped, "
                 f"no file matches `{'`, `'.join(config_targets)}` in the repository.",
             )
-
-        for command, label in scans:
-            ok, findings = await _scan(command, env, worktree)
-            succeeded = succeeded and ok
-            total_findings += len(findings)
-            messages.extend(_report_lines(label, ok, findings))
 
     if not succeeded:
         _LOGGER.warning("Trivy failed to scan the pull request #%i", pull_request_number)
