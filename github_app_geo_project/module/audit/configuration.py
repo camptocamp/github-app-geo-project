@@ -718,7 +718,7 @@ TrivyPullRequestConfiguration = TypedDict('TrivyPullRequestConfiguration', {
     'severity': str,
     # | Trivy ignore file.
     # | 
-    # | The path of the Trivy ignore file in the repository, the `--ignorefile` argument is added only if the file exists
+    # | The path of the Trivy ignore file in the repository, the `--ignorefile` argument is added only if the file exists. When not set, `.github/trivyignore.yaml` is used as a fallback if `.github/.trivyignore.yaml` does not exist
     # | 
     # | default: .github/.trivyignore.yaml
     'ignore-file': str,

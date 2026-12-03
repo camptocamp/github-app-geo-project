@@ -320,7 +320,8 @@ Every `opened`, `reopened` or `synchronize` pull request event spawns a
   of the repository (`Dockerfile*` and `Containerfile*` by default).
 - The `--ignorefile` argument is added with the configured `ignore-file` path
   (`.github/.trivyignore.yaml` by default, in `audit.trivy.pull-request`) only if the file
-  exists in the pull request.
+  exists in the pull request. When `ignore-file` is not configured, `.github/trivyignore.yaml`
+  is used as a fallback if `.github/.trivyignore.yaml` does not exist.
 - The scan is serialized by `_TRIVY_PULL_REQUEST_LOCK` and uses the same Trivy database cache
   as the container images scans (`/var/www/.cache/trivy`); this is safe because `trivy fs` and
   `trivy config` use the memory scan cache and the vulnerability database is opened read-only.
@@ -332,8 +333,8 @@ itself failed to run (tool error or timeout), and green when there is no finding
 enabled by default; set `audit.trivy.pull-request.enabled` to `false` in `.github/ghci.yaml`
 to disable it (the check run then succeeds with a `disabled` message).
 
-Add a `.github/.trivyignore.yaml` file in the repository to ignore known false positives, for
-example:
+Add a `.github/.trivyignore.yaml` (or `.github/trivyignore.yaml`) file in the repository to
+ignore known false positives, for example:
 
 ```yaml
 ignores:

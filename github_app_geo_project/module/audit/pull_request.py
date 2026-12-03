@@ -24,6 +24,9 @@ _TRIVY_CACHE_DIR = "/var/www/.cache/trivy"
 _MAX_REPORTED_FINDINGS = 50
 """Maximum number of findings listed in the check summary, to keep the summary readable."""
 
+_TRIVY_IGNORE_FILE_FALLBACK = ".github/trivyignore.yaml"
+"""Alternative default Trivy ignore file, used when `.github/.trivyignore.yaml` does not exist."""
+
 # Don't run two pull request Trivy scans in parallel (the scan is long and resource hungry)
 _TRIVY_PULL_REQUEST_LOCK = asyncio.Lock()
 
@@ -190,7 +193,10 @@ async def scan(
     """
     scanners = config.get("scanners", audit_configuration.TRIVY_SCANNERS_DEFAULT)
     severity = config.get("severity", audit_configuration.TRIVY_SEVERITY_DEFAULT)
-    ignore_file = config.get("ignore-file", audit_configuration.TRIVY_IGNORE_FILE_DEFAULT)
+    if "ignore-file" in config:
+        ignore_file_candidates = [config["ignore-file"]]
+    else:
+        ignore_file_candidates = [audit_configuration.TRIVY_IGNORE_FILE_DEFAULT, _TRIVY_IGNORE_FILE_FALLBACK]
     config_targets = config.get("config-targets", audit_configuration.TRIVY_CONFIG_TARGETS_DEFAULT)
 
     await anyio.Path(_TRIVY_CACHE_DIR).mkdir(parents=True, exist_ok=True)
@@ -208,8 +214,10 @@ async def scan(
         ) as worktree,
     ):
         arguments: list[str] = []
-        if await (worktree / ignore_file).exists():
-            arguments.append(f"--ignorefile={worktree / ignore_file}")
+        for ignore_file in ignore_file_candidates:
+            if await (worktree / ignore_file).exists():
+                arguments.append(f"--ignorefile={worktree / ignore_file}")
+                break
         arguments.append(f"--severity={severity}")
 
         scans: list[tuple[list[str], str]] = [
