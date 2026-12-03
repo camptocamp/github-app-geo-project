@@ -400,7 +400,7 @@
                 "config-targets": {
                   "type": "array",
                   "title": "Trivy config targets",
-                  "description": "The glob patterns of the files scanned with the `trivy config` command, matched recursively from the root of the repository",
+                  "description": "The glob patterns of the files reported from the whole tree `trivy config` scan, matched recursively from the root of the repository",
                   "default": ["Dockerfile*", "Containerfile*"],
                   "items": {
                     "type": "string"

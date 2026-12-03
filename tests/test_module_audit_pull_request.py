@@ -83,6 +83,25 @@ def test_parse_findings_secrets_and_misconfigurations() -> None:
     assert [finding.severity for finding in findings] == ["critical", "high"]
 
 
+def test_parse_findings_by_target() -> None:
+    """`parse_findings_by_target` groups the findings by result target."""
+    stdout = json.dumps(
+        {
+            "SchemaVersion": 2,
+            "Results": [
+                {"Target": "config.py", "Secrets": [_SECRET_FINDING]},
+                {"Target": "admin/Dockerfile", "Misconfigurations": [_MISCONFIGURATION_FINDING]},
+                {"Target": "admin/Dockerfile", "Misconfigurations": [_MISCONFIGURATION_FINDING]},
+            ],
+        },
+    )
+    grouped = pull_request.parse_findings_by_target(stdout)
+    assert grouped is not None
+    assert sorted(grouped) == ["admin/Dockerfile", "config.py"]
+    assert [finding.location for finding in grouped["config.py"]] == ["config.py:12"]
+    assert len(grouped["admin/Dockerfile"]) == 2
+
+
 def test_parse_findings_no_results() -> None:
     """`parse_findings` returns an empty list when the report has no results."""
     assert pull_request.parse_findings(_fs_report(None)) == []
@@ -98,6 +117,7 @@ async def _run_scan(
     fs_stdout: str,
     fs_success: bool = True,
     config_stdout: str = _config_report(None),
+    config_success: bool = True,
     config: audit_configuration.TrivyPullRequestConfiguration | None = None,
 ) -> tuple[bool, bool, str, list[list[str]]]:
     """Run the scan with the working tree and the Trivy commands mocked."""
@@ -114,7 +134,7 @@ async def _run_scan(
         commands.append(command)
         if command[1] == "fs":
             return fs_stdout if fs_success else None, fs_success, None
-        return config_stdout, True, None
+        return config_stdout if config_success else None, config_success, None
 
     with (
         mock.patch.object(pull_request, "_TRIVY_CACHE_DIR", str(worktree_path / "trivy-cache")),
@@ -166,7 +186,8 @@ async def test_scan_findings_action_required() -> None:
     assert "--exit-code=0" in commands[0]
     assert commands[0][-1] == "."
     assert commands[1][:2] == ["trivy", "config"]
-    assert commands[1][-1] == "Dockerfile"
+    assert commands[1][-1] == "."
+    assert "**`trivy config Dockerfile`**" in summary
 
 
 @pytest.mark.asyncio
@@ -261,11 +282,16 @@ async def test_scan_config_targets_glob() -> None:
         (worktree_path / "Dockerfile.d").mkdir()
         (worktree_path / "docker-compose.yml").write_text("{}\n")
 
-        _succeeded, _action_required, _summary, commands = await _run_scan(worktree_path, _fs_report([]))
+        _succeeded, _action_required, summary, commands = await _run_scan(worktree_path, _fs_report([]))
 
-    targets = [command[-1] for command in commands if command[1] == "config"]
-    assert targets == ["Containerfile", "Dockerfile", "Dockerfile.prod", "docker/Dockerfile"]
-    assert all(command[0:2] == ["trivy", "config"] for command in commands if command[-1] != ".")
+    config_commands = [command for command in commands if command[1] == "config"]
+    assert len(config_commands) == 1
+    assert config_commands[0][-1] == "."
+    # The findings are grouped per target file in the summary, sorted, non-files ignored.
+    for target in ["Containerfile", "Dockerfile", "Dockerfile.prod", "docker/Dockerfile"]:
+        assert f"**`trivy config {target}`**" in summary
+    assert "**`trivy config Dockerfile.d`**" not in summary
+    assert "**`trivy config docker-compose.yml`**" not in summary
 
 
 @pytest.mark.asyncio
@@ -276,14 +302,15 @@ async def test_scan_config_targets_deduplicated() -> None:
         worktree_path.mkdir()
         (worktree_path / "Dockerfile").write_text("FROM scratch\n")
 
-        _succeeded, _action_required, _summary, commands = await _run_scan(
+        _succeeded, _action_required, summary, commands = await _run_scan(
             worktree_path,
             _fs_report([]),
             config={"config-targets": ["Dockerfile*", "**/Dockerfile"]},
         )
 
-    targets = [command[-1] for command in commands if command[1] == "config"]
-    assert targets == ["Dockerfile"]
+    config_commands = [command for command in commands if command[1] == "config"]
+    assert len(config_commands) == 1
+    assert summary.count("**`trivy config Dockerfile`**") == 1
 
 
 @pytest.mark.asyncio
@@ -301,8 +328,11 @@ async def test_scan_config_targets_custom_pattern() -> None:
             config={"config-targets": ["ci/Containerfile*"]},
         )
 
-    targets = [command[-1] for command in commands if command[1] == "config"]
-    assert targets == ["ci/Containerfile"]
+    config_commands = [command for command in commands if command[1] == "config"]
+    assert len(config_commands) == 1
+    assert config_commands[0][-1] == "."
+    assert "**`trivy config ci/Containerfile`**" in summary
+    assert "**`trivy config Dockerfile`**" not in summary
     assert "Skipped" not in summary
 
 

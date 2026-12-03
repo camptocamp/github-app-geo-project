@@ -6,6 +6,10 @@
 
 - **Audit**: The Trivy pull request scan also supports `.github/trivyignore.yaml`: when `audit.trivy.pull-request.ignore-file` is not configured, it is used as a fallback if `.github/.trivyignore.yaml` does not exist in the pull request.
 
+### Fixed
+
+- **Audit**: The `paths` entries of the Trivy ignore file are now honored by the `trivy config` scan of the pull requests: the scan is run once on the whole tree instead of once per target file, because Trivy reports the base name of the file as the result target when a single file is scanned, and the ignore paths, relative to the repository root, never matched. The findings are still grouped and reported per `config-targets` file in the check summary.
+
 ## 2026-12-01
 
 ### Changed
