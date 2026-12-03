@@ -40,7 +40,7 @@ cryptography = "50.0.2"
 urllib3 = "2.8.0"
 certifi = "2026.11.20"
 sentry-sdk = "3.0.0"
-lxml-html-clean = "0.4.6"
+lxml-html-clean = "0.4.7"
 tag-publish = "1.4.3"
 aiohttp = "3.14.5"
 githubkit = { version = "0.17.1", extras = ["auth-app"] }
