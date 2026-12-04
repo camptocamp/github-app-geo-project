@@ -4920,6 +4920,74 @@ async def test_scan_image_skips_unsupported_registry() -> None:
 
 
 @pytest.mark.asyncio
+async def test_scan_image_reports_the_trivy_failure_reason() -> None:
+    """The scan error contains the cause extracted from the Trivy stderr."""
+    image = "ghcr.io/camptocamp/private:1"
+    message = module_utils.AnsiProcessMessage(
+        ["trivy", "image", image],
+        1,
+        "",
+        "2026-12-04T09:44:03Z\tFATAL\timage scan error: scan error: failed to initialize source: "
+        "failed to get manifest: GET https://ghcr.io/v2/camptocamp/private/manifests/1: DENIED: DENIED\n",
+    )
+
+    async def fake_run_timeout(command: list[str], *args: object, **kwargs: object):
+        if command[0] == "cosign":
+            return "", False, None
+        return None, False, message
+
+    with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
+        result = await audit_utils.scan_image(image, "critical", False, {}, anyio.Path("."))
+
+    assert result.scan_error == (
+        f"Failed to scan the image `{image}`: image scan error: scan error: failed to initialize source: "
+        "failed to get manifest: GET https://ghcr.io/v2/camptocamp/private/manifests/1: DENIED: DENIED"
+    )
+
+
+@pytest.mark.asyncio
+async def test_scan_image_reports_the_timeout() -> None:
+    """A scan killed by the timeout is reported as a timeout."""
+    message = module_utils.AnsiProcessMessage(["trivy", "image", "docker.io/library/img:1"], None, "", "")
+
+    async def fake_run_timeout(command: list[str], *args: object, **kwargs: object):
+        if command[0] == "cosign":
+            return "", False, None
+        return None, False, message
+
+    with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
+        result = await audit_utils.scan_image(
+            "docker.io/library/img:1", "critical", False, {}, anyio.Path(".")
+        )
+
+    assert result.scan_error == "Failed to scan the image `docker.io/library/img:1`: timeout"
+
+
+@pytest.mark.asyncio
+async def test_scan_image_failure_without_message() -> None:
+    """Without process message the scan error stays the generic one."""
+
+    async def fake_run_timeout(command: list[str], *args: object, **kwargs: object):
+        if command[0] == "cosign":
+            return "", False, None
+        return None, False, None
+
+    with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
+        result = await audit_utils.scan_image(
+            "docker.io/library/img:1", "critical", False, {}, anyio.Path(".")
+        )
+
+    assert result.scan_error == "Failed to scan the image `docker.io/library/img:1`"
+
+
+def test_trivy_failure_reason_truncates_the_stderr() -> None:
+    """An huge stderr line is truncated to keep the report readable."""
+    message = module_utils.AnsiProcessMessage(["trivy"], 1, "", f"FATAL {'x' * 400}")
+    reason = audit_utils._trivy_failure_reason("img:1", message)
+    assert reason == f"Failed to scan the image `img:1`: {'x' * 300}..."
+
+
+@pytest.mark.asyncio
 async def test_scan_image_serializes_the_image_pulls() -> None:
     """Two `trivy image` subprocesses never overlap: the filesystem cache is single writer."""
     active = 0

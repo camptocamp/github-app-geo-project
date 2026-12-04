@@ -6,6 +6,12 @@
 
 - **Audit**: Simplify the transversal dashboard (`/dashboard/audit`): for each repository it now lists the branches with only the summary of the `Trivy filesystem check/fix <version>` check (for example `5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 fixes skipped`), displayed in red. A branch without any finding shows its name only, and a failed scan is flagged with an `[Error]` marker. The other check entries (Snyk, Dpkg, Trivy images, Trivy published images, Renovate, Cleanup, …) are still recorded and reported in the job check runs, but they are no longer displayed on the page, and the `Logs`/`Output`/`Pull request` links are removed; the detailed reports remain accessible from the pull request bodies and from the project page (`Last outputs`).
 
+### Fixed
+
+- **Audit**: The `Failed to scan the image` errors of the Trivy container images reports now include the failure reason extracted from the Trivy output (for example `DENIED: DENIED` for a private image the GitHub application cannot pull, or `timeout` when the scan was killed), instead of a bare message that gave no actionable information.
+
+- When the Redis cache is unavailable (timeout, connection error), getting the GitHub application no more fails: the authentication request is retried with an un-cached client, and the cached token storage degrades to a cache miss. Previously a Redis outage replaced the GitHub application permissions and events check of the home page by a raw `Timeout reading from …` error.
+
 ## 2026-12-03
 
 ### Changed
