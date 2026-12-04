@@ -3204,6 +3204,26 @@ async def test_render_trivy_images_template() -> None:
                     ),
                     audit_utils.TrivyImage(image="ghcr.io/camptocamp/empty:3.0", critical_count=0),
                     audit_utils.TrivyImage(
+                        image="ghcr.io/camptocamp/internal@sha256:abcd",
+                        critical_count=2,
+                        collapsed=True,
+                        vulnerabilities=[
+                            audit_utils.TrivyVulnerability(
+                                cve="CVE-2026-0003",
+                                package="openssl",
+                                installed_version="3.0.1",
+                                fixed_version="3.0.3",
+                                severity="critical",
+                            ),
+                            audit_utils.TrivyVulnerability(
+                                cve="CVE-2026-0004",
+                                package="zlib",
+                                installed_version="1.2.11",
+                                severity="critical",
+                            ),
+                        ],
+                    ),
+                    audit_utils.TrivyImage(
                         image="camptocamp.azurecr.io/gs/sidecar:1",
                         skip_reason=(
                             "The registry `camptocamp.azurecr.io` is not supported, the image was not scanned"
@@ -3212,8 +3232,8 @@ async def test_render_trivy_images_template() -> None:
                 ],
             ),
         ],
-        image_count=3,
-        critical_total=1,
+        image_count=4,
+        critical_total=3,
         scan_errors=0,
     )
     html = await render_template(
@@ -3232,6 +3252,13 @@ async def test_render_trivy_images_template() -> None:
     assert "no vulnerability" in html
     assert "audit-scan-skipped" in html
     assert "is not supported" in html
+    # The collapsed image vulnerabilities are inside a `<details>` section with a muted badge.
+    assert "audit-collapsed" in html
+    assert "2 critical &ndash; collapsed" in html
+    assert "<summary>Vulnerabilities (2)</summary>" in html
+    assert "CVE-2026-0003" in html
+    assert "openssl@3.0.1" in html
+    assert "3 critical vulnerabilities" in html
 
 
 def _dependency_vulnerability(
@@ -5146,3 +5173,61 @@ async def test_trivy_images_authenticates_the_registries(tmp_path: Path) -> None
     assert base64.b64decode(auths["ghcr.io"]["auth"]).decode() == "ghci:ghs_token"
     # The temporary directory is removed once the scan is over.
     assert not Path(next(iter(docker_configs))).exists()
+
+
+@pytest.mark.asyncio
+async def test_trivy_images_collapses_the_configured_images(tmp_path: Path) -> None:
+    """The `collapsed-images` patterns collapse only the matching (application, image) pairs."""
+
+    async def fake_run_timeout(command: list[str], *args: object, **kwargs: object):
+        if command[0] == "cosign":
+            return "", False, None
+        return json.dumps({"Results": []}), True, None
+
+    async def fake_application_images(cwd: anyio.Path, application: str) -> tuple[set[str], str]:
+        if application == "apps/int/demo/app":
+            return {"ghcr.io/camptocamp/internal@sha256:abcd", "docker.io/library/busybox:1"}, ""
+        return {"ghcr.io/camptocamp/internal@sha256:abcd", "ghcr.io/camptocamp/public:1.0"}, ""
+
+    with (
+        patch.object(audit_utils, "_TRIVY_CACHE_DIR", str(tmp_path / "trivy-cache")),
+        patch.object(
+            audit_utils,
+            "discover_applications",
+            new=AsyncMock(return_value=["apps/int/demo/app", "apps/int/demo/other"]),
+        ),
+        patch.object(
+            audit_utils,
+            "application_images",
+            new=AsyncMock(side_effect=fake_application_images),
+        ),
+        patch.object(audit_utils.module_utils, "run_timeout", side_effect=fake_run_timeout),
+    ):
+        report, _messages = await audit_utils.trivy_images(
+            "main",
+            anyio.Path(tmp_path),
+            {
+                "collapsed-images": [
+                    {"application": "demo/app$", "image": r"^ghcr\.io/camptocamp/internal"},
+                    {"image": r"^docker\.io/library/busybox"},
+                ]
+            },
+            {},
+            "ghs_token",
+        )
+
+    collapsed_by_application = {
+        application.application: {image.image: image.collapsed for image in application.images}
+        for application in report.applications
+    }
+    # The image pattern is matched without the digest and an omitted pattern matches everything.
+    assert collapsed_by_application["apps/int/demo/app"] == {
+        "ghcr.io/camptocamp/internal@sha256:abcd": True,
+        "docker.io/library/busybox:1": True,
+    }
+    # The scan results are shared between the applications: the same image is collapsed
+    # only in the application matching the pattern.
+    assert collapsed_by_application["apps/int/demo/other"] == {
+        "ghcr.io/camptocamp/internal@sha256:abcd": False,
+        "ghcr.io/camptocamp/public:1.0": False,
+    }

@@ -79,6 +79,30 @@ class AuditModulesConfiguration(TypedDict, total=False):
 
 
 
+COLLAPSED_IMAGES_DEFAULT: list[Any] = []
+r""" Default value of the field path 'Trivy image configuration collapsed-images' """
+
+
+
+class CollapsedImage(TypedDict, total=False):
+    r""" Collapsed image. """
+
+    application: str
+    r"""
+    Application.
+
+    Regex pattern matched on the application directory path, matches every application when omitted
+    """
+
+    image: str
+    r"""
+    Image.
+
+    Regex pattern matched on the image reference without its digest, matches every image when omitted
+    """
+
+
+
 DASHBOARD_SEVERITY_THRESHOLD0_DEFAULT = 'critical'
 r""" Default value of the field path 'Trivy filesystem configuration dashboard-severity-threshold' """
 
@@ -689,6 +713,13 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     # | default:
     # |   []
     'excluded-apps': list[str],
+    # | Collapsed images.
+    # | 
+    # | List of application/image pattern pairs whose vulnerabilities are displayed collapsed on the images output page, for the images that are not accessible from the outside. `application` is a regex matched on the application directory path, `image` is a regex matched on the image reference without its digest (`@sha256:...`); an omitted pattern matches everything
+    # | 
+    # | default:
+    # |   []
+    'collapsed-images': list["CollapsedImage"],
 }, total=False)
 
 

@@ -2067,6 +2067,8 @@ class TrivyImage(BaseModel):
     """The reason the image was not scanned (unsupported registry), empty when it was scanned."""
     via_sbom: bool = False
     """True when the scan was performed on the downloaded SBOM attestation instead of the image."""
+    collapsed: bool = False
+    """True when the vulnerabilities are displayed collapsed, from the `collapsed-images` configuration."""
 
 
 class TrivyApplication(BaseModel):
@@ -2531,6 +2533,42 @@ async def scan_image(
     )
 
 
+_CollapsedImagePatterns = tuple[re.Pattern[str] | None, re.Pattern[str] | None]
+
+
+def _compile_collapsed_images(
+    collapsed_images: list[configuration.CollapsedImage],
+) -> list[_CollapsedImagePatterns]:
+    """Compile the `collapsed-images` configuration entries into (application, image) pattern pairs."""
+    return [
+        (
+            re.compile(entry["application"]) if entry.get("application") else None,
+            re.compile(entry["image"]) if entry.get("image") else None,
+        )
+        for entry in collapsed_images
+    ]
+
+
+def _image_is_collapsed(
+    collapsed_patterns: list[_CollapsedImagePatterns],
+    application: str,
+    image: str,
+) -> bool:
+    """
+    Match an (application, image) pair against the compiled `collapsed-images` patterns.
+
+    The image reference is matched without its digest (``@sha256:...``) so that a pattern on
+    the image name matches every tag or pinned digest of that image; an absent pattern in an
+    entry matches everything.
+    """
+    image_without_digest = image.split("@", 1)[0]
+    return any(
+        (application_pattern is None or application_pattern.search(application))
+        and (image_pattern is None or image_pattern.search(image_without_digest))
+        for application_pattern, image_pattern in collapsed_patterns
+    )
+
+
 async def trivy_images(
     branch: str,
     cwd: anyio.Path,
@@ -2575,6 +2613,12 @@ async def trivy_images(
     excluded_apps = local_config.get(
         "excluded-apps",
         config.get("excluded-apps", configuration.EXCLUDED_APPLICATIONS_DEFAULT),
+    )
+    collapsed_patterns = _compile_collapsed_images(
+        local_config.get(
+            "collapsed-images",
+            config.get("collapsed-images", configuration.COLLAPSED_IMAGES_DEFAULT),
+        )
     )
 
     await anyio.Path(_TRIVY_CACHE_DIR).mkdir(parents=True, exist_ok=True)
@@ -2625,10 +2669,13 @@ async def trivy_images(
         images_report: list[TrivyImage] = []
         for image in sorted(app_images[application]):
             result = scan_results.get(image)
-            if result is not None:
-                images_report.append(result)
-            else:
-                images_report.append(TrivyImage(image=image, scan_error=app_errors.get(application, "")))
+            if result is None:
+                result = TrivyImage(image=image, scan_error=app_errors.get(application, ""))
+            elif _image_is_collapsed(collapsed_patterns, application, image):
+                # The scan results are shared between the applications referencing the same
+                # image: copy the result to collapse it only for the configured applications.
+                result = result.model_copy(update={"collapsed": True})
+            images_report.append(result)
         if app_errors.get(application) and not images_report:
             images_report.append(TrivyImage(image="", scan_error=app_errors[application]))
         applications_report.append(TrivyApplication(application=application, images=images_report))
