@@ -13,79 +13,89 @@
     'github>camptocamp/gs-renovate-config-preset:security.json5#1.15.0',
   ],
   packageRules: [
-    /** Disable upgrading the supported Python version */
     {
-      matchFileNames: ['pyproject.toml', '.python-version'],
+      matchFileNames: [
+        'pyproject.toml',
+        '.python-version',
+      ],
       enabled: false,
-      matchDepNames: ['python'],
+      matchDepNames: [
+        'python',
+      ],
     },
-    /** Don't allows update on ubuntu:mantic-* Docker images */
     {
       matchNewValue: '!/^[0-9][0-9]\\.[0-9][0-9]$/',
       enabled: false,
-      matchDepNames: ['ubuntu'],
+      matchDepNames: [
+        'ubuntu',
+      ],
     },
-    /** Keep setuptools below 81.0.0 for pyramid */
     {
       enabled: false,
-      matchDepNames: ['setuptools'],
+      matchDepNames: [
+        'setuptools',
+      ],
       allowedVersions: '<81.0.0',
     },
   ],
-  regexManagers: [
+  customManagers: [
     {
-      fileMatch: ['^github_app_geo_project/module/updates/versions.yaml$'],
+      customType: 'regex',
+      managerFilePatterns: [
+        '/^github_app_geo_project/module/updates/versions\\.yaml$/',
+        '/^github_app_geo_project/module/updates/versions.yaml$/',
+      ],
       matchStrings: [
         "'?(?<depName>[a-zA-Z0-9-_/]+)'?: '?(?<currentValue>[v0-9\\.]+)'? # (?<datasource>[a-z-]+)",
       ],
-      managerFilePatterns: ['/^github_app_geo_project/module/updates/versions\\.yaml$/'],
     },
-    /** The fnm version used in the Docker image, from the GitHub releases */
     {
-      fileMatch: ['^Dockerfile$'],
-      matchStrings: ['ARG FNM_VERSION=(?<currentValue>[0-9\\.]+)'],
-      managerFilePatterns: ['/^Dockerfile$/'],
+      customType: 'regex',
+      managerFilePatterns: [
+        '/^Dockerfile$/',
+        '/^Dockerfile$/',
+      ],
+      matchStrings: [
+        'ARG FNM_VERSION=(?<currentValue>[0-9\\.]+)',
+      ],
       datasourceTemplate: 'github-releases',
       depNameTemplate: 'Schniz/fnm',
     },
-    /**
-     * The helm version and the sha256 of the linux-amd64 archive used in the Docker
-     * image, both updated by the `github-release-attachments` datasource.
-     */
     {
-      fileMatch: ['^Dockerfile$'],
+      customType: 'regex',
+      managerFilePatterns: [
+        '/^Dockerfile$/',
+        '/^Dockerfile$/',
+      ],
       matchStrings: [
         'ARG HELM_VERSION=(?<currentValue>v[0-9\\.]+)\n# renovate:[^\\n]*\nARG HELM_SHA256=(?<currentDigest>[a-f0-9]{64})',
       ],
-      managerFilePatterns: ['/^Dockerfile$/'],
       datasourceTemplate: 'github-release-attachments',
       depNameTemplate: 'helm/helm',
       packageNameTemplate: 'helm/helm',
     },
-    /**
-     * The trivy version and the sha256 of the Linux-64bit archive used in the Docker
-     * image, both updated by the `github-release-attachments` datasource.
-     */
     {
-      fileMatch: ['^Dockerfile$'],
+      customType: 'regex',
+      managerFilePatterns: [
+        '/^Dockerfile$/',
+        '/^Dockerfile$/',
+      ],
       matchStrings: [
         'ARG TRIVY_VERSION=(?<currentValue>v[0-9\\.]+)\n# renovate:[^\\n]*\nARG TRIVY_SHA256=(?<currentDigest>[a-f0-9]{64})',
       ],
-      managerFilePatterns: ['/^Dockerfile$/'],
       datasourceTemplate: 'github-release-attachments',
       depNameTemplate: 'aquasecurity/trivy',
       packageNameTemplate: 'aquasecurity/trivy',
     },
-    /**
-     * The cosign version and the sha256 of the linux-amd64 binary used in the Docker
-     * image, both updated by the `github-release-attachments` datasource.
-     */
     {
-      fileMatch: ['^Dockerfile$'],
+      customType: 'regex',
+      managerFilePatterns: [
+        '/^Dockerfile$/',
+        '/^Dockerfile$/',
+      ],
       matchStrings: [
         'ARG COSIGN_VERSION=(?<currentValue>v[0-9\\.]+)\n# renovate:[^\\n]*\nARG COSIGN_SHA256=(?<currentDigest>[a-f0-9]{64})',
       ],
-      managerFilePatterns: ['/^Dockerfile$/'],
       datasourceTemplate: 'github-release-attachments',
       depNameTemplate: 'sigstore/cosign',
       packageNameTemplate: 'sigstore/cosign',
