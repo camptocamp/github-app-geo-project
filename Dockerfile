@@ -179,7 +179,7 @@ RUN case "$(uname -m)" in \
 # published images. They are downloaded from their GitHub releases, with the checksum
 # verified against the pinned digest; Renovate keeps both the version and the digest
 # up to date through the `github-release-attachments` datasource (see the
-# `regexManagers` in `.github/renovate.json5`).
+# `customManagers` in `.github/renovate.json5`).
 # The image is built for `linux/amd64` (the worker pods architecture); the amd64
 # checksum is the only one pinned.
 SHELL ["/bin/bash", "-o", "pipefail", "-cux"]
