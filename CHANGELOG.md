@@ -2,6 +2,10 @@
 
 ## 2026-12-04
 
+### Added
+
+- **Audit**: New `audit.trivy.image.collapsed-images` option for the Trivy images scan of the ArgoCD applications: a list of `{application, image}` regex pairs (`application` matched on the application directory path, `image` matched on the image reference without its `@sha256:...` digest, an omitted pattern matches everything) whose vulnerabilities are all displayed collapsed on the `trivy-images-<branch>` output page, with a discrete `[N critical – collapsed]` badge instead of the red one, for the images that are not accessible from the outside. The header and transversal dashboard counts are unchanged, and the option can be set per repository in its `.github/ghci.yaml` file.
+
 ### Changed
 
 - **Audit**: The Trivy container images scans (ArgoCD applications images and published images) now report every severity: `audit.trivy.image.severity-threshold` (default `critical`) becomes a display threshold, the vulnerabilities at or above it are listed directly on the `trivy-images-<branch>` and `trivy-published-<branch>` output pages and the ones below are listed in a per-image collapsed `Vulnerabilities below the display threshold` section, consistently with the dependencies output pages. An image with only lower severity findings is now badged `[no critical vulnerability]` instead of `[no vulnerability]`.

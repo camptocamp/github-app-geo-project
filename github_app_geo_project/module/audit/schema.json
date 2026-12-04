@@ -361,6 +361,29 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "collapsed-images": {
+                  "type": "array",
+                  "title": "Collapsed images",
+                  "description": "List of application/image pattern pairs whose vulnerabilities are displayed collapsed on the images output page, for the images that are not accessible from the outside. `application` is a regex matched on the application directory path, `image` is a regex matched on the image reference without its digest (`@sha256:...`); an omitted pattern matches everything",
+                  "default": [],
+                  "items": {
+                    "type": "object",
+                    "title": "Collapsed image",
+                    "additionalProperties": false,
+                    "properties": {
+                      "application": {
+                        "type": "string",
+                        "title": "Application",
+                        "description": "Regex pattern matched on the application directory path, matches every application when omitted"
+                      },
+                      "image": {
+                        "type": "string",
+                        "title": "Image",
+                        "description": "Regex pattern matched on the image reference without its digest, matches every image when omitted"
+                      }
+                    }
+                  }
                 }
               }
             },

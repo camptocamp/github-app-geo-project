@@ -248,6 +248,15 @@ ones below the threshold in a per-image collapsed section. The transversal statu
 every entry except the Trivy filesystem ones, it is not displayed on the simplified transversal
 dashboard page.
 
+The images that are not accessible from the outside can be visually de-emphasized with
+`trivy.image.collapsed-images`, a list of `{application, image}` regex pairs: `application` is
+matched on the application directory path, `image` on the image reference **without its digest**
+(`@sha256:...`), and an omitted pattern matches everything. All the vulnerabilities of a matching
+image are listed in a collapsed section, with a discrete `[N critical – collapsed]` badge instead of
+the red one; they still count in the page header and in the transversal summary. Like the other
+image scan options, it can be set per repository in the `.github/ghci.yaml` file of the scanned
+repository.
+
 The image scan is enabled by default (`audit.trivy.image.enabled`) with `app-structure: auto`, so an
 ArgoCD deployment repository needs **no configuration**: the fan-out spawns a `trivy` job as soon
 as the default branch has an `apps` directory and a scanned `environment`. Repositories without
