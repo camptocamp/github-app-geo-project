@@ -124,7 +124,7 @@ unlike the Snyk rescan which could not confirm the pins added to the requirement
 vulnerability from the LOW severity is reported; only those at or above
 `trivy.filesystem.fix-severity-threshold` (default `high`) are fixed, to limit the churn of the transitive
 fixes, and those at or above `trivy.filesystem.dashboard-severity-threshold` (default `high`) are listed
-directly on the transversal dashboard, the others being displayed in a collapsed section of the output page.
+directly on the output page, the others being displayed in a collapsed section.
 
 The project type is auto-detected per directory:
 
@@ -186,8 +186,9 @@ into a `.trivyignore.yaml` file (with `id`, `reason` and optionally `expire`).
 
 Every `trivy-filesystem (<version>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-filesystem-<version>` page, listing the remaining and the ignored
-vulnerabilities with their CVE links, and the transversal dashboard gets a
-`Trivy filesystem check/fix <version>` entry. A remaining vulnerability whose automatic fix was
+vulnerabilities with their CVE links, and records a `Trivy filesystem check/fix <version>` entry in
+the transversal status: it is the only entry type displayed on the transversal dashboard page.
+A remaining vulnerability whose automatic fix was
 attempted but skipped is annotated on the page with the reason (for example a fixed release requiring
 a newer Python than the branch), and a collapsed `Skipped fixes` section lists all the skipped fixes of
 the run. The output page header links the job logs of the last run. When `trivy.filesystem.auto-fix` is
@@ -240,8 +241,9 @@ works). The whole feature runs **inside the GHCI worker pods**:
 Every `trivy (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-images-<branch>` page, listing per application the container
 images it uses, with for each image the reported vulnerabilities (CVE, package, installed
-version, fixed version, title). The transversal dashboard gets a `Trivy images <branch>` entry
-summarizing the scan (`N applications, M images, K critical`) with `Logs` and `Output` links.
+version, fixed version, title). The transversal status gets a `Trivy images <branch>` entry
+summarizing the scan (`N applications, M images, K critical`); like every entry except the
+Trivy filesystem ones, it is not displayed on the simplified transversal dashboard page.
 
 The image scan is enabled by default (`audit.trivy.image.enabled`) with `app-structure: auto`, so an
 ArgoCD deployment repository needs **no configuration**: the fan-out spawns a `trivy` job as soon
@@ -278,8 +280,9 @@ on the default branch, when `audit.trivy.image.enabled` is set (default) and a
 Every `trivy-published (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-published-<branch>` page, listing per scanned image its
 repository, digest, the equivalent tags and the supported versions that publish it, and the reported
-vulnerabilities. The transversal dashboard gets a `Trivy published images <branch>` entry summarizing
-the scan (`N images (M tags), K critical`) with `Logs` and `Output` links. The scan shares the
+vulnerabilities. The transversal status gets a `Trivy published images <branch>` entry summarizing
+the scan (`N images (M tags), K critical`), not displayed on the simplified transversal dashboard
+page. The scan shares the
 `trivy.image` configuration (and its `severity-threshold` / `ignore-unfixed` options) with the ArgoCD
 container images scan; there is no separate configuration block.
 
@@ -393,11 +396,21 @@ You can configure the audit module behavior through the `.github/ghci.yaml` file
 
 The vulnerability dashboard is displayed on the web UI at `/dashboard/audit` (the transversal dashboard).
 
-Each check entry displays a plain text summary and links to the job `Logs` and to the `Output` report; when the audit job created a pull request, a `Pull request` link is displayed as well.
+The page is simplified: for each repository it lists the branches with only the summary of the
+`Trivy filesystem check/fix <version>` check — for example
+`5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 fixes skipped` —
+displayed in red. A branch without any finding shows its name only, and a failed scan is flagged with
+an `[Error]` marker. The other check entries (Snyk, Dpkg, Trivy images, Trivy published images,
+Renovate, Cleanup, …) are still recorded in the transversal status and reported in the job check runs,
+but they are no longer displayed on this page; a repository without any Trivy filesystem entry does
+not appear. The detailed reports remain accessible from the `Output` page linked in the pull request
+bodies and from the project page (`/project/<owner>/<repository>`, `Last outputs`). The dashboard can
+still be filtered to a single repository with `?repository=<owner>/<repo>`.
 
-You can control which vulnerabilities appear on the dashboard with:
+You can control which vulnerabilities appear on the output pages (main section versus collapsed low
+severity section); the dashboard summary counts every reported severity:
 
-- `snyk.dashboard-severity-threshold` — minimum severity level to display on the transversal dashboard (default: `medium`)
-- `snyk.excluded-files` — list of regex patterns for file names to exclude from the transversal dashboard
-- `trivy.filesystem.dashboard-severity-threshold` — same, for the Trivy dependencies entries (default: `high`)
-- `trivy.filesystem.excluded-files` — same, for the Trivy dependencies entries
+- `snyk.dashboard-severity-threshold` — minimum severity level displayed in the main section of the Snyk output page (default: `medium`)
+- `snyk.excluded-files` — list of regex patterns for file names to exclude from the Snyk output page
+- `trivy.filesystem.dashboard-severity-threshold` — same, for the Trivy dependencies output page (default: `high`)
+- `trivy.filesystem.excluded-files` — same, for the Trivy dependencies output page
