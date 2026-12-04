@@ -615,6 +615,8 @@ class AnsiProcessMessage(AnsiMessage):
                 stderr = stderr.decode()
             except UnicodeDecodeError:
                 stderr = "- binary data -"
+        # The raw stderr text, before the ANSI to HTML conversion.
+        self.plain_stderr = stderr
         self.stderr, stderr_css = _to_html_css(stderr or "")
 
         message = [f"Command: {shlex.join(self.args)}"]

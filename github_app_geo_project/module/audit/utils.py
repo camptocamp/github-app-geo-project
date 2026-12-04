@@ -2396,6 +2396,40 @@ async def _fetch_sbom(image: str, env: dict[str, str], cwd: anyio.Path) -> str |
     return None
 
 
+_TRIVY_FAILURE_REASON_MAX_LENGTH = 300
+"""The maximum length of the Trivy failure reason reported in a scan error."""
+
+
+def _trivy_failure_reason(image: str, message: module_utils.Message | None) -> str:
+    """
+    Build the scan error of an image whose Trivy scan failed.
+
+    The failure reason is extracted from the process message: a killed scan is reported as a
+    timeout, otherwise the last fatal line of the Trivy stderr gives the cause (denied, not
+    found, ...). Without the reason a scan error is not actionable: an inaccessible private
+    image and a Trivy crash look the same.
+    """
+    reason = ""
+    if isinstance(message, module_utils.AnsiProcessMessage):
+        if message.returncode is None:
+            reason = "timeout"
+        else:
+            lines = [line.strip() for line in message.plain_stderr.splitlines() if line.strip()]
+            for line in reversed(lines):
+                # The Trivy failure lines look like `2026-12-04T09:44:03Z FATAL image scan error: ...`.
+                fatal_index = line.find("FATAL")
+                if fatal_index != -1:
+                    reason = line[fatal_index + len("FATAL") :].strip()
+                    break
+            if not reason and lines:
+                reason = lines[-1]
+    if len(reason) > _TRIVY_FAILURE_REASON_MAX_LENGTH:
+        reason = f"{reason[:_TRIVY_FAILURE_REASON_MAX_LENGTH]}..."
+    if reason:
+        return f"Failed to scan the image `{image}`: {reason}"
+    return f"Failed to scan the image `{image}`"
+
+
 async def scan_image(
     image: str,
     severity: str,
@@ -2457,10 +2491,10 @@ async def scan_image(
 
     try:
         if via_sbom:
-            stdout, success, _ = await _run_trivy()
+            stdout, success, message = await _run_trivy()
         else:
             async with _TRIVY_IMAGE_LOCK:
-                stdout, success, _ = await _run_trivy()
+                stdout, success, message = await _run_trivy()
     finally:
         if folder is not None:
             # The temporary directory only holds the generated sbom.cdx.json.
@@ -2468,7 +2502,7 @@ async def scan_image(
             await anyio.Path(folder).rmdir()
 
     if not success or stdout is None:
-        return TrivyImage(image=image, scan_error=f"Failed to scan the image `{image}`")
+        return TrivyImage(image=image, scan_error=_trivy_failure_reason(image, message))
     vulnerabilities = _parse_trivy_report(stdout)
     return TrivyImage(
         image=image,
