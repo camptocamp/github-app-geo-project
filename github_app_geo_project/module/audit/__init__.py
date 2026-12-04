@@ -2133,47 +2133,30 @@ class Audit(
         # The dashboard can be filtered to a single repository with `?repository=<owner>/<repo>`.
         selected_repository = context.params.get("repository")
         repositories = []
+        filesystem_key_prefix = f"{_TRIVY_FILESYSTEM_KEY} "
         for repository, data in context.status.repositories.items():
-            if not data.types:
-                continue
             if selected_repository is not None and repository != selected_repository:
                 continue
 
-            global_types = []
-            branches: dict[str, Any] = {}
-            for type_key, type_data in data.types.items():
-                if type_key == _OUTDATED or " " not in type_key:
-                    global_types.append(
-                        {
-                            "name": type_key,
-                            "summary": type_data.summary,
-                            "status": type_data.status,
-                            "logs_url": type_data.logs_url,
-                            "output_url": type_data.output_url,
-                            "pull_request_url": type_data.pull_request_url,
-                        }
-                    )
-                else:
-                    parts = type_key.rsplit(" ", 1)
-                    if len(parts) > 1:
-                        branch_name = parts[-1]
-                        branch = branches.setdefault(branch_name, {"types": []})
-                        branch["types"].append(
-                            {
-                                "name": type_key,
-                                "summary": type_data.summary,
-                                "status": type_data.status,
-                                "logs_url": type_data.logs_url,
-                                "output_url": type_data.output_url,
-                                "pull_request_url": type_data.pull_request_url,
-                            }
-                        )
+            # The page is simplified to the Trivy filesystem check summaries, one entry per branch;
+            # the other check types are still recorded in the transversal status but not displayed.
+            branches = [
+                {
+                    "name": type_key.rsplit(" ", 1)[-1],
+                    "summary": type_data.summary,
+                    "status": type_data.status,
+                }
+                for type_key, type_data in data.types.items()
+                if type_key.startswith(filesystem_key_prefix)
+            ]
+            if not branches:
+                continue
+            branches.sort(key=lambda branch: branch["name"])
 
             repositories.append(
                 {
                     "repository": repository,
-                    "global_types": global_types,
-                    "branches": [{"name": b, **branches[b]} for b in sorted(branches.keys())],
+                    "branches": branches,
                 },
             )
         return module.TransversalDashboardOutput(

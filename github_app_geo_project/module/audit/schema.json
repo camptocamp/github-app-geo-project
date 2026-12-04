@@ -44,7 +44,7 @@
             "excluded-files": {
               "type": "array",
               "title": "Excluded files",
-              "description": "List of regex patterns for file names to exclude from the transversal dashboard and security advisories",
+              "description": "List of regex patterns for file names to exclude from the Snyk output page",
               "default": [],
               "items": {
                 "type": "string"
@@ -53,7 +53,7 @@
             "dashboard-severity-threshold": {
               "type": "string",
               "title": "Dashboard severity threshold",
-              "description": "Minimum severity level to display on the transversal dashboard (low, medium, high, critical)",
+              "description": "Minimum severity level to display on the Snyk output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)",
               "default": "medium",
               "enum": ["low", "medium", "high", "critical"]
             },
@@ -436,14 +436,14 @@
                 "dashboard-severity-threshold": {
                   "type": "string",
                   "title": "Dashboard severity threshold",
-                  "description": "Minimum severity level to display on the transversal dashboard, the vulnerabilities below are reported on the output page in a collapsed section (low, medium, high, critical)",
+                  "description": "Minimum severity level to display on the output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)",
                   "default": "high",
                   "enum": ["low", "medium", "high", "critical"]
                 },
                 "excluded-files": {
                   "type": "array",
                   "title": "Excluded files",
-                  "description": "List of regex patterns for file names to exclude from the transversal dashboard",
+                  "description": "List of regex patterns for file names to exclude from the Trivy dependencies output page",
                   "default": [],
                   "items": {
                     "type": "string"

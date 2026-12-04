@@ -1539,8 +1539,8 @@ async def test_process_fan_out_prunes_stale_sections_and_types() -> None:
     assert result.actions[1].data == _EventData(type="snyk", version="1.2")
 
 
-def test_get_transversal_dashboard_cleanup_is_global() -> None:
-    """Types without a version suffix (like Cleanup) are displayed as global types."""
+def test_get_transversal_dashboard_only_trivy_filesystem() -> None:
+    """Only the Trivy filesystem check entries are displayed, one per branch."""
     context = module.TransversalDashboardContext(
         status=_TransversalStatus(
             updated={"owner/repo": dt.datetime.now(dt.UTC)},
@@ -1555,6 +1555,19 @@ def test_get_transversal_dashboard_cleanup_is_global() -> None:
                         "Snyk check/fix 1.2": _TransversalStatusTool(
                             name="Snyk check/fix 1.2", status="success"
                         ),
+                        "Trivy images main": _TransversalStatusTool(
+                            name="Trivy images main", status="success"
+                        ),
+                        "Trivy filesystem check/fix 1.21": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.21",
+                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+                            status="success",
+                        ),
+                        "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.2",
+                            summary="",
+                            status="error",
+                        ),
                     }
                 )
             },
@@ -1565,8 +1578,14 @@ def test_get_transversal_dashboard_cleanup_is_global() -> None:
     output = Audit().get_transversal_dashboard(context)
 
     repository = output.data["repositories"][0]
-    assert [item["name"] for item in repository["global_types"]] == ["Cleanup"]
-    assert [branch["name"] for branch in repository["branches"]] == ["1.2"]
+    assert repository["branches"] == [
+        {"name": "1.2", "summary": "", "status": "error"},
+        {
+            "name": "1.21",
+            "summary": "5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+            "status": "success",
+        },
+    ]
 
 
 def test_remove_dashboard_vuln_section() -> None:
@@ -2511,42 +2530,9 @@ async def test_process_snyk_branch_ghci_configuration() -> None:
     assert mock_snyk.await_args.args[6] == {"auto-fix": False}
 
 
-def test_get_transversal_dashboard_pull_request_url() -> None:
-    """The pull request URL is exposed to the dashboard renderer for global and branch types."""
-    context = module.TransversalDashboardContext(
-        status=_TransversalStatus(
-            updated={"owner/repo": dt.datetime.now(dt.UTC)},
-            repositories={
-                "owner/repo": _TransversalStatusRepo(
-                    types={
-                        "Cleanup": _TransversalStatusTool(
-                            name="Cleanup",
-                            summary="Everything is clean",
-                            status="success",
-                            pull_request_url="https://github.com/owner/repo/pull/1",
-                        ),
-                        "Snyk check/fix 1.2": _TransversalStatusTool(
-                            name="Snyk check/fix 1.2",
-                            status="success",
-                            pull_request_url="https://github.com/owner/repo/pull/2",
-                        ),
-                    }
-                )
-            },
-        ),
-        params={},
-    )
-
-    output = Audit().get_transversal_dashboard(context)
-
-    repository = output.data["repositories"][0]
-    assert repository["global_types"][0]["pull_request_url"] == "https://github.com/owner/repo/pull/1"
-    assert repository["branches"][0]["types"][0]["pull_request_url"] == "https://github.com/owner/repo/pull/2"
-
-
 @pytest.mark.asyncio
-async def test_dashboard_renders_pull_request_link() -> None:
-    """The dashboard renders the pull request URL as a link, not as raw markdown."""
+async def test_dashboard_renders_trivy_filesystem_summary() -> None:
+    """The dashboard renders only the Trivy filesystem summaries, in red and without links."""
     context = module.TransversalDashboardContext(
         status=_TransversalStatus(
             updated={"owner/repo": dt.datetime.now(dt.UTC)},
@@ -2559,11 +2545,18 @@ async def test_dashboard_renders_pull_request_link() -> None:
                             status="success",
                             pull_request_url="https://github.com/owner/repo/pull/1",
                         ),
-                        "Snyk check/fix 1.2": _TransversalStatusTool(
-                            name="Snyk check/fix 1.2",
-                            summary="1 high vulnerabilities can be fixed",
+                        "Trivy filesystem check/fix 1.21": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.21",
+                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
                             status="success",
+                            logs_url="https://example.com/logs/1",
+                            output_url="https://example.com/output/1",
                             pull_request_url="https://github.com/owner/repo/pull/2",
+                        ),
+                        "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.2",
+                            summary="",
+                            status="success",
                         ),
                     }
                 )
@@ -2575,9 +2568,44 @@ async def test_dashboard_renders_pull_request_link() -> None:
     output = Audit().get_transversal_dashboard(context)
     html = await render_template(output.renderer, output.data, nonce="the-nonce")
 
-    assert '<a href="https://github.com/owner/repo/pull/1">Pull request</a>' in html
-    assert '<a href="https://github.com/owner/repo/pull/2">Pull request</a>' in html
-    assert "[Pull request](" not in html
+    assert (
+        '<span class="text-danger fw-bold">'
+        "5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped"
+        "</span>"
+    ) in html
+    # The clean branch is displayed with its name only
+    assert "<strong>1.2</strong>" in html
+    # No other check entry and no link is displayed
+    assert "Everything is clean" not in html
+    assert "<a href" not in html.split("</h2>", 1)[1]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_renders_error_status() -> None:
+    """A failed Trivy filesystem scan is flagged with the error marker."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.2",
+                            summary="Error while scanning the dependencies",
+                            status="error",
+                        ),
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+    html = await render_template(output.renderer, output.data, nonce="the-nonce")
+
+    assert '<span class="text-danger fw-bold">Error while scanning the dependencies</span>' in html
+    assert '<span class="text-danger">[Error]</span>' in html
 
 
 async def _render_audit_output(**vulnerabilities: dict[str, list[_VulnerabilityStatus]]) -> str:
@@ -3118,7 +3146,11 @@ def test_get_transversal_dashboard_repository_filter() -> None:
                 types={"Trivy images main": _TransversalStatusTool(name="Trivy images main")}
             ),
             "camptocamp/other": _TransversalStatusRepo(
-                types={"Snyk check/fix 1.2": _TransversalStatusTool(name="Snyk check/fix 1.2")}
+                types={
+                    "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
+                        name="Trivy filesystem check/fix 1.2"
+                    )
+                }
             ),
         },
     )
@@ -3127,9 +3159,12 @@ def test_get_transversal_dashboard_repository_filter() -> None:
     repositories = output.data["repositories"]
     assert [repository["repository"] for repository in repositories] == ["camptocamp/other"]
 
+    # Without filter, the repository having no Trivy filesystem entry is not displayed
     context_all = module.TransversalDashboardContext(status=status, params={})
     output_all = Audit().get_transversal_dashboard(context_all)
-    assert len(output_all.data["repositories"]) == 2
+    assert [repository["repository"] for repository in output_all.data["repositories"]] == [
+        "camptocamp/other"
+    ]
 
 
 @pytest.mark.asyncio

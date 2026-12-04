@@ -1,51 +1,16 @@
-<style nonce="{{ nonce }}">
-  .audit-severity-high {
-    color: #d33;
-    font-weight: bold;
-  }
-  .audit-severity-critical {
-    color: #800;
-    font-weight: bold;
-  }
-  .audit-fixed-in,
-  .audit-upgradable,
-  .audit-patchable {
-    font-size: 0.9em;
-    opacity: 0.8;
-  }
-</style>
 {% for repo in repositories %}
 <h2>
   <a href="?repository={{ repo['repository'] | urlencode }}">{{ repo['repository'] }}</a>
 </h2>
-{% for type_ in repo['global_types'] %}
-<p>
-  <strong>{{ type_['name'] }}</strong>: {% if type_['summary'] %}{{ type_['summary'] }},{% endif %}
-  <!---->
-  {% if type_['status'] == 'error' %}
-  <span class="text-danger">[Error]</span>
-  {% endif %}
-  <!---->
-  {% if type_['logs_url'] %}<a href="{{ type_['logs_url'] }}">Logs</a>{% endif %}{% if type_['output_url'] %},
-  <a href="{{ type_['output_url'] }}">Output</a>{% endif %}{% if type_['pull_request_url'] %},
-  <a href="{{ type_['pull_request_url'] }}">Pull request</a>{% endif %}
-</p>
-{% endfor %}
-<!---->
-{% for branch in repo['branches'] %}
-<h3>{{ branch['name'] }}</h3>
-{% for type_ in branch['types'] %}
-<p>
-  <strong>{{ type_['name'] }}</strong>: {% if type_['summary'] %}{{ type_['summary'] }},{% endif %} {% if
-  type_['status'] == 'error' %}
-  <span class="text-danger">[Error]</span>
-  {% endif %} {% if type_['logs_url'] %}<a href="{{ type_['logs_url'] }}">Logs</a>{% endif %}{% if
-  type_['output_url'] %}, <a href="{{ type_['output_url'] }}">Output</a>{% endif %}{% if
-  type_['pull_request_url'] %}, <a href="{{ type_['pull_request_url'] }}">Pull request</a>{% endif %}
-</p>
-<!-- type -->
-{% endfor %}
-<!-- branch -->
-{% endfor %}
+<ul>
+  {% for branch in repo['branches'] %}
+  <li>
+    <strong>{{ branch['name'] }}</strong>{% if branch['summary'] %}:
+    <span class="text-danger fw-bold">{{ branch['summary'] }}</span>{% endif %}
+    <!---->
+    {% if branch['status'] == 'error' %}<span class="text-danger">[Error]</span>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
 <!-- repo -->
 {% endfor %}
