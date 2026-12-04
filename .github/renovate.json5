@@ -32,9 +32,9 @@
       allowedVersions: '<81.0.0',
     },
   ],
-  regexManagers: [
+  customManagers: [
     {
-      fileMatch: ['^github_app_geo_project/module/updates/versions.yaml$'],
+      customType: 'regex',
       matchStrings: [
         "'?(?<depName>[a-zA-Z0-9-_/]+)'?: '?(?<currentValue>[v0-9\\.]+)'? # (?<datasource>[a-z-]+)",
       ],
@@ -42,7 +42,7 @@
     },
     /** The fnm version used in the Docker image, from the GitHub releases */
     {
-      fileMatch: ['^Dockerfile$'],
+      customType: 'regex',
       matchStrings: ['ARG FNM_VERSION=(?<currentValue>[0-9\\.]+)'],
       managerFilePatterns: ['/^Dockerfile$/'],
       datasourceTemplate: 'github-releases',
@@ -53,7 +53,7 @@
      * image, both updated by the `github-release-attachments` datasource.
      */
     {
-      fileMatch: ['^Dockerfile$'],
+      customType: 'regex',
       matchStrings: [
         'ARG HELM_VERSION=(?<currentValue>v[0-9\\.]+)\n# renovate:[^\\n]*\nARG HELM_SHA256=(?<currentDigest>[a-f0-9]{64})',
       ],
@@ -67,7 +67,7 @@
      * image, both updated by the `github-release-attachments` datasource.
      */
     {
-      fileMatch: ['^Dockerfile$'],
+      customType: 'regex',
       matchStrings: [
         'ARG TRIVY_VERSION=(?<currentValue>v[0-9\\.]+)\n# renovate:[^\\n]*\nARG TRIVY_SHA256=(?<currentDigest>[a-f0-9]{64})',
       ],
@@ -81,7 +81,7 @@
      * image, both updated by the `github-release-attachments` datasource.
      */
     {
-      fileMatch: ['^Dockerfile$'],
+      customType: 'regex',
       matchStrings: [
         'ARG COSIGN_VERSION=(?<currentValue>v[0-9\\.]+)\n# renovate:[^\\n]*\nARG COSIGN_SHA256=(?<currentDigest>[a-f0-9]{64})',
       ],
