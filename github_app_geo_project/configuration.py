@@ -3,6 +3,7 @@
 """Manage configuration of the application."""
 
 import base64
+import datetime as dt
 import logging
 from pathlib import Path
 from typing import Any, NamedTuple, cast
@@ -69,8 +70,35 @@ class _SafeAsyncRedisStorage(hishel.AsyncRedisStorage):
             _LOGGER.warning("Redis close timeout ignored", exc_info=True)
 
 
+class _SafeAsyncRedisCache(githubkit.cache.AsyncRedisCache):
+    """AsyncRedisCache that degrades to a cache miss on Redis errors.
+
+    githubkit uses this storage to cache the application JWT and the installation tokens;
+    an unavailable Redis must not prevent authenticating on the GitHub API.
+    """
+
+    async def aget(self, key: str) -> str | None:
+        """Get a cached value, `None` when Redis is unavailable."""
+        try:
+            return await super().aget(key)
+        except redis.exceptions.RedisError:
+            _LOGGER.warning("Redis get failed for the key %s, ignoring the cache", key, exc_info=True)
+            return None
+
+    async def aset(self, key: str, value: str, ex: dt.timedelta) -> None:
+        """Set a cached value, ignored when Redis is unavailable."""
+        try:
+            await super().aset(key, value, ex)
+        except redis.exceptions.RedisError:
+            _LOGGER.warning("Redis set failed for the key %s, ignoring the cache", key, exc_info=True)
+
+
 class SafeRedisCacheStrategy(githubkit.cache.AsyncRedisCacheStrategy):
     """AsyncRedisCacheStrategy that uses _SafeAsyncRedisStorage."""
+
+    async def get_async_cache_storage(self) -> githubkit.cache.AsyncRedisCache:
+        """Get an async cache storage that ignores Redis errors."""
+        return _SafeAsyncRedisCache(self.client, self.prefix)
 
     async def get_async_hishel_storage(self) -> hishel.AsyncBaseStorage:
         """Get an async hishel storage that ignores timeout errors on close."""
@@ -171,7 +199,18 @@ async def get_github_application(application_name: str) -> GithubApplication:
         else None
     )
     aio_github = githubkit.GitHub(aio_auth, cache_strategy=aio_cache_strategy)
-    aio_application_response = await aio_github.rest.apps.async_get_authenticated()
+    try:
+        aio_application_response = await aio_github.rest.apps.async_get_authenticated()
+    except redis.exceptions.RedisError:
+        # The Redis cache is only an optimization: when it is unavailable (timeout, connection
+        # error), the GitHub API must still be usable, retry with an un-cached client. Without
+        # this fallback an unreachable Redis masks e.g. the home page permission checks.
+        if aio_cache_strategy is None:
+            raise
+        _LOGGER.warning("Redis cache unavailable, falling back to an un-cached GitHub client", exc_info=True)
+        aio_cache_strategy = None
+        aio_github = githubkit.GitHub(aio_auth, cache_strategy=None)
+        aio_application_response = await aio_github.rest.apps.async_get_authenticated()
     aio_application = aio_application_response.parsed_data
     assert aio_application is not None
     slug = aio_application.slug
