@@ -79,7 +79,7 @@ class AuditModulesConfiguration(TypedDict, total=False):
 
 
 
-DASHBOARD_SEVERITY_THRESHOLD0_DEFAULT = 'high'
+DASHBOARD_SEVERITY_THRESHOLD0_DEFAULT = 'critical'
 r""" Default value of the field path 'Trivy filesystem configuration dashboard-severity-threshold' """
 
 
@@ -119,7 +119,7 @@ Dashboard severity threshold.
 
 Minimum severity level to display on the output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
 
-default: high
+default: critical
 """
 DASHBOARDSEVERITYTHRESHOLD0_LOW: Literal['low'] = "low"
 r"""The values for the 'Dashboard severity threshold' enum"""
@@ -420,7 +420,7 @@ SeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Liter
 r"""
 Severity threshold.
 
-Minimum severity level of the vulnerabilities to report and display (low, medium, high, critical)
+Minimum severity level to display directly on the output pages, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
 
 default: critical
 """
@@ -614,7 +614,7 @@ TrivyFilesystemConfiguration = TypedDict('TrivyFilesystemConfiguration', {
     # | 
     # | Minimum severity level to display on the output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
     # | 
-    # | default: high
+    # | default: critical
     'dashboard-severity-threshold': "DashboardSeverityThreshold0",
     # | Excluded files.
     # | 
@@ -672,7 +672,7 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     'app-structure': "ApplicationDirectoryStructure",
     # | Severity threshold.
     # | 
-    # | Minimum severity level of the vulnerabilities to report and display (low, medium, high, critical)
+    # | Minimum severity level to display directly on the output pages, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
     # | 
     # | default: critical
     'severity-threshold': "SeverityThreshold",

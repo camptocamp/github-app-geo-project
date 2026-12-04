@@ -999,8 +999,9 @@ async def _process_trivy(
     Scan the container images used by the ArgoCD applications with Trivy.
 
     The image scan result is stored as an `Output` page (list of the images of each
-    application with their critical vulnerabilities) and a `Trivy images <branch>` entry
-    is added to the transversal dashboard, linking the output and the job logs.
+    application with their critical vulnerabilities and, collapsed, the ones below the
+    display threshold) and a `Trivy images <branch>` entry is added to the transversal
+    dashboard, linking the output and the job logs.
     """
     assert context.module_event_data.version is not None
     branch: str = context.module_event_data.version

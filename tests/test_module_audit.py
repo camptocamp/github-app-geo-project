@@ -3189,7 +3189,20 @@ async def test_render_trivy_images_template() -> None:
                             ),
                         ],
                     ),
-                    audit_utils.TrivyImage(image="ghcr.io/camptocamp/clean:2.0", critical_count=0),
+                    audit_utils.TrivyImage(
+                        image="ghcr.io/camptocamp/clean:2.0",
+                        critical_count=0,
+                        low_severity_vulnerabilities=[
+                            audit_utils.TrivyVulnerability(
+                                cve="CVE-2026-0002",
+                                package="curl",
+                                installed_version="7.88",
+                                fixed_version="7.89",
+                                severity="high",
+                            ),
+                        ],
+                    ),
+                    audit_utils.TrivyImage(image="ghcr.io/camptocamp/empty:3.0", critical_count=0),
                     audit_utils.TrivyImage(
                         image="camptocamp.azurecr.io/gs/sidecar:1",
                         skip_reason=(
@@ -3199,7 +3212,7 @@ async def test_render_trivy_images_template() -> None:
                 ],
             ),
         ],
-        image_count=2,
+        image_count=3,
         critical_total=1,
         scan_errors=0,
     )
@@ -3213,6 +3226,9 @@ async def test_render_trivy_images_template() -> None:
     assert "CVE-2026-0001" in html
     assert "libssl@3.0.1" in html
     assert "Fixed in: 3.0.2" in html
+    assert "no critical vulnerability" in html
+    assert "Vulnerabilities below the display threshold (1)" in html
+    assert "CVE-2026-0002" in html
     assert "no vulnerability" in html
     assert "audit-scan-skipped" in html
     assert "is not supported" in html
@@ -4495,10 +4511,12 @@ async def test_process_trivy_filesystem_flow() -> None:
     assert call is not None
     assert call.args[2] == "trivy-filesystem-1.2"
     renderer_data = call.kwargs["renderer_data"]
-    assert renderer_data.vulnerabilities["poetry.lock"][0].snyk_id == "CVE-2023-45803"
-    # The skipped fix of the remaining vulnerability is shown as a badge on the output page
+    # With the default dashboard threshold (critical), the remaining high vulnerability is
+    # displayed in the collapsed low severity section, with its skipped fix badge
+    assert renderer_data.vulnerabilities == {}
+    assert renderer_data.low_severity_vulnerabilities["poetry.lock"][0].snyk_id == "CVE-2023-45803"
     assert (
-        renderer_data.vulnerabilities["poetry.lock"][0].fix_skipped
+        renderer_data.low_severity_vulnerabilities["poetry.lock"][0].fix_skipped
         == "upgrade to 2.8.0: version solving failed"
     )
     assert renderer_data.ignored_vulnerabilities["requirements.txt"][0].snyk_id == "CVE-2099-9999"
@@ -4753,6 +4771,15 @@ async def test_render_trivy_published_images_template() -> None:
                         severity="critical",
                     )
                 ],
+                low_severity_vulnerabilities=[
+                    audit_utils.TrivyVulnerability(
+                        cve="CVE-2026-0002",
+                        package="curl",
+                        installed_version="7.88",
+                        fixed_version="7.89",
+                        severity="high",
+                    )
+                ],
             )
         ],
         image_count=1,
@@ -4771,6 +4798,8 @@ async def test_render_trivy_published_images_template() -> None:
     assert "CVE-2026-0001" in rendered
     assert "libssl@3.0.1" in rendered
     assert "Fixed in: 3.0.2" in rendered
+    assert "Vulnerabilities below the display threshold (1)" in rendered
+    assert "CVE-2026-0002" in rendered
 
 
 def test_sbom_identity_regexp() -> None:
@@ -4880,7 +4909,7 @@ async def test_scan_image_falls_back_to_the_image() -> None:
             "trivy",
             "image",
             "--format=json",
-            "--severity=CRITICAL",
+            "--severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN",
             "--exit-code=0",
             "--ignore-unfixed",
             "docker.io/library/postgres:17",
@@ -4889,6 +4918,56 @@ async def test_scan_image_falls_back_to_the_image() -> None:
     assert result.via_sbom is False
     assert result.critical_count == 0
     assert not result.scan_error
+
+
+@pytest.mark.asyncio
+async def test_scan_image_splits_vulnerabilities_by_threshold() -> None:
+    """Every severity is scanned; the threshold splits the main list from the collapsed one."""
+    trivy_stdout = json.dumps(
+        {
+            "Results": [
+                {
+                    "Vulnerabilities": [
+                        {
+                            "VulnerabilityID": "CVE-2026-0002",
+                            "PkgName": "curl",
+                            "InstalledVersion": "7.88",
+                            "Severity": "HIGH",
+                        },
+                        {
+                            "VulnerabilityID": "CVE-2026-0001",
+                            "PkgName": "libssl",
+                            "InstalledVersion": "3.0.1",
+                            "Severity": "CRITICAL",
+                        },
+                        {
+                            "VulnerabilityID": "CVE-2026-0003",
+                            "PkgName": "zlib",
+                            "InstalledVersion": "1.2",
+                            "Severity": "MEDIUM",
+                        },
+                    ]
+                }
+            ]
+        }
+    )
+
+    async def fake_run_timeout(command, *args, **kwargs):
+        if command[0] == "cosign":
+            return ("", False, None)
+        return (trivy_stdout, True, None)
+
+    with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
+        result = await audit_utils.scan_image(
+            "docker.io/library/postgres:17", "critical", False, {}, anyio.Path(".")
+        )
+
+    assert result.critical_count == 1
+    assert [vuln.cve for vuln in result.vulnerabilities] == ["CVE-2026-0001"]
+    assert [vuln.cve for vuln in result.low_severity_vulnerabilities] == [
+        "CVE-2026-0002",
+        "CVE-2026-0003",
+    ]
 
 
 def test_image_registry_host() -> None:
