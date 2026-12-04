@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **Audit**: The Trivy container images scans (ArgoCD applications images and published images) now report every severity: `audit.trivy.image.severity-threshold` (default `critical`) becomes a display threshold, the vulnerabilities at or above it are listed directly on the `trivy-images-<branch>` and `trivy-published-<branch>` output pages and the ones below are listed in a per-image collapsed `Vulnerabilities below the display threshold` section, consistently with the dependencies output pages. An image with only lower severity findings is now badged `[no critical vulnerability]` instead of `[no vulnerability]`.
+
+- **Audit**: The default of `audit.trivy.filesystem.dashboard-severity-threshold` is changed from `high` to `critical`: the `trivy-filesystem-<version>` output pages list only the critical vulnerabilities directly, the high and lower ones moving to the collapsed `Vulnerabilities below the display threshold` section. The fixes are unchanged, they are still applied at or above `fix-severity-threshold` (default `high`).
+
 - **Audit**: Simplify the transversal dashboard (`/dashboard/audit`): for each repository it now lists the branches with only the summary of the `Trivy filesystem check/fix <version>` check (for example `5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 fixes skipped`), displayed in red. A branch without any finding shows its name only, and a failed scan is flagged with an `[Error]` marker. The other check entries (Snyk, Dpkg, Trivy images, Trivy published images, Renovate, Cleanup, …) are still recorded and reported in the job check runs, but they are no longer displayed on the page, and the `Logs`/`Output`/`Pull request` links are removed; the detailed reports remain accessible from the pull request bodies and from the project page (`Last outputs`).
 
 ### Fixed

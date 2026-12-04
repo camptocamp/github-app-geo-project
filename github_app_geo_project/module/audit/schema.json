@@ -343,7 +343,7 @@
                 "severity-threshold": {
                   "type": "string",
                   "title": "Severity threshold",
-                  "description": "Minimum severity level of the vulnerabilities to report and display (low, medium, high, critical)",
+                  "description": "Minimum severity level to display directly on the output pages, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)",
                   "default": "critical",
                   "enum": ["low", "medium", "high", "critical"]
                 },
@@ -437,7 +437,7 @@
                   "type": "string",
                   "title": "Dashboard severity threshold",
                   "description": "Minimum severity level to display on the output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)",
-                  "default": "high",
+                  "default": "critical",
                   "enum": ["low", "medium", "high", "critical"]
                 },
                 "excluded-files": {

@@ -2058,7 +2058,9 @@ class TrivyImage(BaseModel):
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
     vulnerabilities: list[TrivyVulnerability] = []
-    """The reported vulnerabilities."""
+    """The reported vulnerabilities at or above the configured severity threshold."""
+    low_severity_vulnerabilities: list[TrivyVulnerability] = []
+    """The reported vulnerabilities below the configured severity threshold."""
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     skip_reason: str = ""
@@ -2103,7 +2105,9 @@ class TrivyPublishedImage(BaseModel):
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
     vulnerabilities: list[TrivyVulnerability] = []
-    """The reported vulnerabilities."""
+    """The reported vulnerabilities at or above the configured severity threshold."""
+    low_severity_vulnerabilities: list[TrivyVulnerability] = []
+    """The reported vulnerabilities below the configured severity threshold."""
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     via_sbom: bool = False
@@ -2125,12 +2129,17 @@ class TrivyPublishedReport(BaseModel):
     """Number of images that could not be scanned or resolved."""
 
 
-_SEVERITY_TRIVY: dict[str, str] = {
-    "low": "LOW",
-    "medium": "MEDIUM",
-    "high": "HIGH",
-    "critical": "CRITICAL",
-}
+_TRIVY_ALL_SEVERITIES = "LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN"
+"""Trivy reports UNKNOWN severities only when they are part of the requested severity list."""
+
+
+def _trivy_image_vulnerability_sort_key(vulnerability: TrivyVulnerability) -> tuple[int, str, str]:
+    """Sort the image vulnerabilities by descending severity, then by package name and CVE."""
+    return (
+        -SEVERITY_ORDER.get(vulnerability.severity, 0),
+        vulnerability.package,
+        vulnerability.cve,
+    )
 
 
 def extract_images(data: Any) -> set[str]:
@@ -2440,6 +2449,10 @@ async def scan_image(
     """
     Scan a single container image with Trivy and return the reported vulnerabilities.
 
+    Every severity is scanned; ``severity`` is the display threshold: the vulnerabilities
+    at or above it are returned in ``vulnerabilities``, the ones below in
+    ``low_severity_vulnerabilities``.
+
     When the image has a SBOM attestation signed by the GitHub organization owning its
     namespace, the (small) attestation is downloaded and scanned with ``trivy sbom``
     instead of pulling the whole image with ``trivy image``.
@@ -2456,7 +2469,7 @@ async def scan_image(
 
     arguments = [
         "--format=json",
-        f"--severity={_SEVERITY_TRIVY.get(severity, 'CRITICAL')}",
+        f"--severity={_TRIVY_ALL_SEVERITIES}",
         "--exit-code=0",
     ]
     if ignore_unfixed:
@@ -2503,11 +2516,17 @@ async def scan_image(
 
     if not success or stdout is None:
         return TrivyImage(image=image, scan_error=_trivy_failure_reason(image, message))
-    vulnerabilities = _parse_trivy_report(stdout)
+    min_severity = SEVERITY_ORDER.get(severity, SEVERITY_ORDER["critical"])
+    reported = sorted(_parse_trivy_report(stdout), key=_trivy_image_vulnerability_sort_key)
+    vulnerabilities = [vuln for vuln in reported if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity]
+    low_severity_vulnerabilities = [
+        vuln for vuln in reported if SEVERITY_ORDER.get(vuln.severity, 0) < min_severity
+    ]
     return TrivyImage(
         image=image,
         critical_count=len(vulnerabilities),
         vulnerabilities=vulnerabilities,
+        low_severity_vulnerabilities=low_severity_vulnerabilities,
         via_sbom=via_sbom,
     )
 
@@ -2869,6 +2888,7 @@ async def trivy_published_images(
                 versions=sorted(group["versions"]),
                 critical_count=result.critical_count,
                 vulnerabilities=result.vulnerabilities,
+                low_severity_vulnerabilities=result.low_severity_vulnerabilities,
                 scan_error=result.scan_error,
                 via_sbom=result.via_sbom,
             )
@@ -2907,9 +2927,6 @@ _TRIVY_JAVA_TYPES = {"gradle"}
 
 _TRIVY_DEPENDENCY_TYPES = _TRIVY_PYTHON_TYPES | {"npm"} | _TRIVY_JAVA_TYPES
 """The Trivy result types of the dependency files, the scope of the dependencies audit."""
-
-_TRIVY_ALL_SEVERITIES = "LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN"
-"""Trivy reports UNKNOWN severities only when they are part of the requested severity list."""
 
 
 class DependencyVulnerability(BaseModel):

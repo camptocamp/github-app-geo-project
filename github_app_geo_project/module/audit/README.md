@@ -10,7 +10,8 @@ A module that does some audit stuff on the project:
 - Create a pull request with the updated version in the `ci/dpkg.yaml` files
   - Create an issue if the pull request is open for more than 5 days
 - Scan the container images used by the ArgoCD applications (Trivy)
-  - Report the list of images of each application and their critical vulnerabilities in the dashboard
+  - Report the list of images of each application and their critical vulnerabilities in the
+    dashboard, the vulnerabilities below the display threshold in a collapsed section
 - Scan the container images published by the repository (Trivy)
   - Resolve the published tags to their digest and scan each image once, listing the equivalent tags
 - Scan the pull request code for secrets and misconfigurations (Trivy)
@@ -123,8 +124,8 @@ environment, and the rescan done after the fixes is therefore a real confirmatio
 unlike the Snyk rescan which could not confirm the pins added to the requirements files. Every
 vulnerability from the LOW severity is reported; only those at or above
 `trivy.filesystem.fix-severity-threshold` (default `high`) are fixed, to limit the churn of the transitive
-fixes, and those at or above `trivy.filesystem.dashboard-severity-threshold` (default `high`) are listed
-directly on the output page, the others being displayed in a collapsed section.
+fixes, and those at or above `trivy.filesystem.dashboard-severity-threshold` (default `critical`) are
+listed directly on the output page, the others being displayed in a collapsed section.
 
 The project type is auto-detected per directory:
 
@@ -220,8 +221,8 @@ works). The whole feature runs **inside the GHCI worker pods**:
   [helm/helm#11001](https://github.com/helm/helm/issues/11001) and
   [helm/helm#12921](https://github.com/helm/helm/issues/12921).
 - Every distinct image reference is scanned exactly once with
-  `trivy image --format=json --severity=<SEVERITY> <image>`, with a semaphore of 4 concurrent
-  scans, a module-wide `_TRIVY_LOCK` so that two reports never overlap, and an inner
+  `trivy image --format=json --severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN <image>`, with a semaphore
+  of 4 concurrent scans, a module-wide `_TRIVY_LOCK` so that two reports never overlap, and an inner
   `_TRIVY_IMAGE_LOCK` around the `trivy image` subprocesses: the BoltDB filesystem scan cache
   supports a single writer, and concurrent processes would fail with
   `cache may be in use by another process: timeout` (see the
@@ -240,10 +241,12 @@ works). The whole feature runs **inside the GHCI worker pods**:
 
 Every `trivy (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-images-<branch>` page, listing per application the container
-images it uses, with for each image the reported vulnerabilities (CVE, package, installed
-version, fixed version, title). The transversal status gets a `Trivy images <branch>` entry
-summarizing the scan (`N applications, M images, K critical`); like every entry except the
-Trivy filesystem ones, it is not displayed on the simplified transversal dashboard page.
+images it uses, with for each image the vulnerabilities at or above `trivy.image.severity-threshold`
+(default `critical`) listed directly (CVE, package, installed version, fixed version, title), and the
+ones below the threshold in a per-image collapsed section. The transversal status gets a
+`Trivy images <branch>` entry summarizing the scan (`N applications, M images, K critical`); like
+every entry except the Trivy filesystem ones, it is not displayed on the simplified transversal
+dashboard page.
 
 The image scan is enabled by default (`audit.trivy.image.enabled`) with `app-structure: auto`, so an
 ArgoCD deployment repository needs **no configuration**: the fan-out spawns a `trivy` job as soon
@@ -279,8 +282,9 @@ on the default branch, when `audit.trivy.image.enabled` is set (default) and a
 
 Every `trivy-published (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-published-<branch>` page, listing per scanned image its
-repository, digest, the equivalent tags and the supported versions that publish it, and the reported
-vulnerabilities. The transversal status gets a `Trivy published images <branch>` entry summarizing
+repository, digest, the equivalent tags and the supported versions that publish it, the reported
+vulnerabilities at or above `trivy.image.severity-threshold` and, in a per-image collapsed section,
+the ones below the threshold. The transversal status gets a `Trivy published images <branch>` entry summarizing
 the scan (`N images (M tags), K critical`), not displayed on the simplified transversal dashboard
 page. The scan shares the
 `trivy.image` configuration (and its `severity-threshold` / `ignore-unfixed` options) with the ArgoCD
@@ -298,8 +302,8 @@ the **SBOM attestation** instead, which avoids downloading the image layers:
   attestation published from another account is therefore never trusted.
 - When the verification succeeds, the CycloneDX document (a few megabytes, against hundreds for
   the full image) is extracted from the attestation payload and scanned with
-  `trivy sbom --format=json --severity=<SEVERITY> <file>`; the pages mark those results with
-  `[via SBOM]`.
+  `trivy sbom --format=json --severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN <file>`; the pages mark
+  those results with `[via SBOM]`.
 - When there is no attestation, when the signature does not verify, or when cosign fails, the
   scan silently falls back to `trivy image`, which is the only possibility for most third-party
   images.
@@ -412,5 +416,6 @@ severity section); the dashboard summary counts every reported severity:
 
 - `snyk.dashboard-severity-threshold` — minimum severity level displayed in the main section of the Snyk output page (default: `medium`)
 - `snyk.excluded-files` — list of regex patterns for file names to exclude from the Snyk output page
-- `trivy.filesystem.dashboard-severity-threshold` — same, for the Trivy dependencies output page (default: `high`)
+- `trivy.filesystem.dashboard-severity-threshold` — same, for the Trivy dependencies output page (default: `critical`)
+- `trivy.image.severity-threshold` — same, for the Trivy container images and published images output pages (default: `critical`), the vulnerabilities below the threshold being displayed in a per-image collapsed section
 - `trivy.filesystem.excluded-files` — same, for the Trivy dependencies output page
