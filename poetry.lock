@@ -420,6 +420,24 @@ files = [
 anyio = ">3.4.0"
 
 [[package]]
+name = "applications-download"
+version = "1.8.0"
+description = "Tools used to publish Python packages, Docker images and Helm charts for GitHub tag and branch"
+optional = false
+python-versions = ">=3.10"
+groups = ["main"]
+files = [
+    {file = "applications_download-1.8.0-py3-none-any.whl", hash = "sha256:786112c84a2b0646d49f95545e73ce6da1f9c4dc7357284fc1f2512d8c2fef9f"},
+    {file = "applications_download-1.8.0.tar.gz", hash = "sha256:56b7d81ee0221862ac1f0bfd2a8b00bde652e9992f72e6748d3f78a3133539e9"},
+]
+
+[package.dependencies]
+jsonschema-validator-new = ">=0,<1"
+PyYAML = ">=6,<7"
+requests = ">=2,<3"
+"ruamel.yaml" = ">=0,<1"
+
+[[package]]
 name = "apt-repo"
 version = "0.5"
 description = "Python library to query APT repositories"
@@ -846,27 +864,21 @@ sqlalchemy = ["sqlalchemy"]
 
 [[package]]
 name = "c2cciutils"
-version = "1.7.5"
+version = "1.8.1"
 description = "Common utilities for Camptocamp CI"
 optional = false
-python-versions = "<4.0,>=3.9"
+python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "c2cciutils-1.7.5-py3-none-any.whl", hash = "sha256:0be4a127cd8becd9bcf99263379770b9996a2e6fd97bebb3e4201900ff9e641d"},
-    {file = "c2cciutils-1.7.5.tar.gz", hash = "sha256:b19a80d1c54e9450b884b1e5969ae13e2804d8a473b43d526720daf936c36fb9"},
+    {file = "c2cciutils-1.8.1-py3-none-any.whl", hash = "sha256:afe63e779a14e1d4c577a6bc69ac393c7ded19d2712dc389a753145514fa157a"},
+    {file = "c2cciutils-1.8.1.tar.gz", hash = "sha256:05da2071f1e5a65df59234fc4df6f4034d684247baa4fe479217f111f5a1200b"},
 ]
 
 [package.dependencies]
-debian-inspector = ">=31.0.0,<32.0.0"
-defusedxml = ">=0.0.0,<1.0.0"
-PyYAML = ">=6.0.0,<7.0.0"
-requests = ">=2.0.0,<3.0.0"
-"ruamel.yaml" = ">=0.0.0,<1.0.0"
-security-md = "<=2"
-
-[package.extras]
-publish = ["id (>=1.0.0,<2.0.0)", "twine (>=5.0.0,<6.0.0)"]
-version = ["multi-repo-automation (>=1.0.0,<2.0.0)"]
+applications-download = ">=1,<2"
+PyYAML = ">=6,<7"
+requests = ">=2,<3"
+"ruamel.yaml" = ">=0,<1"
 
 [[package]]
 name = "c2cwsgiutils"
@@ -3061,6 +3073,23 @@ files = [
 
 [package.dependencies]
 referencing = ">=0.31.0"
+
+[[package]]
+name = "jsonschema-validator-new"
+version = "0.3.2"
+description = "Tool to validate files against a JSON Schema"
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "jsonschema_validator_new-0.3.2-py3-none-any.whl", hash = "sha256:1b18a2b2a6115c00ec879d2dc6f99fc657f1086f62b0abef1484165ff19b1b8d"},
+    {file = "jsonschema_validator_new-0.3.2.tar.gz", hash = "sha256:622a93406d7ebc14ab40f54f83688ccbf0ee37acf81b9543c82914c5077555ba"},
+]
+
+[package.dependencies]
+jsonschema = "*"
+requests = "*"
+"ruamel.yaml" = "*"
 
 [[package]]
 name = "keyring"
@@ -6628,14 +6657,14 @@ files = [
 
 [[package]]
 name = "tag-publish"
-version = "1.4.3"
+version = "1.4.4"
 description = "Tools used to publish Python packages, Docker images and Helm charts for GitHub tag and branch"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "tag_publish-1.4.3-py3-none-any.whl", hash = "sha256:55ef4004716b6bf1fdb3839aaa9266d864157f44903b2fcfffede2a112f024cb"},
-    {file = "tag_publish-1.4.3.tar.gz", hash = "sha256:3cb3808d8b6fbd129329227e7b0384f6982e160da0c6fd8bbbbbf768f7ceda16"},
+    {file = "tag_publish-1.4.4-py3-none-any.whl", hash = "sha256:b16f7c493b4010787c7331181843f531c1f7189a3db1be2336d5fad3e4d4da22"},
+    {file = "tag_publish-1.4.4.tar.gz", hash = "sha256:bf7bbc646c1dc32948950e3f2da924cce81f00d2a28f0e40eea10a0cbd613618"},
 ]
 
 [package.dependencies]
@@ -7806,4 +7835,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<3.15"
-content-hash = "0f180cf32b824c5aa70435f49783867b6013a65310c3bea2bcaffd8e4e329e10"
+content-hash = "49464d8dd55407f4cae8ccd4a28a5206a6000723bf59a4abe397395a26b30d15"
