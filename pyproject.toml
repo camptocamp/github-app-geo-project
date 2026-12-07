@@ -23,7 +23,7 @@ notice-rgx = "Copyright \\(c\\) \\d{4},? Camptocamp SA"
 
 [tool.poetry.dependencies]
 python = ">=3.12,<3.15"
-c2casgiutils = { version = "0.14.0", extras = ["all"] }
+c2casgiutils = { version = "0.15.0", extras = ["all"] }
 c2cciutils = "1.7.5"
 security-md = "1.1.0"
 jsonmerge = "1.9.2"
@@ -52,13 +52,13 @@ multi-repo-automation = "1.9.1"
 anyio = "4.16.0"
 itsdangerous = "2.2.0"
 prek = "0.5.11"
-setuptools = "84.2.1"
+setuptools = "80.10.2"
 tinycss2 = "1.5.1"
 py-spy = "0.4.4"
 poetry = "2.5.2"
 
 [tool.poetry.group.dev.dependencies]
-c2cwsgiutils = { version = "6.1.10",  extras = ["test-images"] }
+c2cwsgiutils = { version = "6.2.1",  extras = ["test-images"] }
 prospector = { extras = ["with_mypy", "with_bandit", "with_pyroma", "with_ruff"], version = "1.20.1" }
 prospector-profile-duplicated = "1.12.0"
 prospector-profile-utils = "1.27.0"
