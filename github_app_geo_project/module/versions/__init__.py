@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import aiohttp
 import anyio
-import c2cciutils.configuration
+import c2cciutils
 import githubkit.exception
 import githubkit_schemas.latest.models
 import security_md
@@ -1063,7 +1063,7 @@ async def _get_names(
         async with module_utils.WORKING_DIRECTORY_LOCK:
             data = await anyio.to_thread.run_sync(_do_get_config, cwd)
         docker_config = data.get("publish", {}).get("docker", {})
-        repository_default = c2cciutils.configuration.DOCKER_REPOSITORY_DEFAULT
+        repository_default = tag_publish.configuration.DOCKER_REPOSITORY_DEFAULT
 
     if docker_config:
         names = names_by_datasource.setdefault(
