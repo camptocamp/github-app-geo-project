@@ -1,20 +1,7 @@
 <style nonce="{{ nonce }}">
-  .audit-severity-low {
-    color: #6a737d;
-  }
-  .audit-severity-medium {
-    color: #d93;
-  }
-  .audit-severity-high {
-    color: #d33;
-  }
   .audit-severity-critical {
     color: #800;
     font-weight: bold;
-  }
-  .audit-fixed-in {
-    font-size: 0.9em;
-    opacity: 0.8;
   }
   .audit-no-vulnerability {
     color: #28a745;
@@ -35,27 +22,6 @@
     opacity: 0.7;
   }
 </style>
-
-{% macro vulnerability_list(vulnerabilities) %}
-<ul>
-  {% for vuln in vulnerabilities %}
-  <li>
-    <span class="audit-severity-{{ vuln.severity }}">[{{ vuln.severity | upper }}]</span>
-    {{ vuln.package }}@{{ vuln.installed_version }}: {% if vuln.cve.startswith('CVE-') %}
-    <a href="https://nvd.nist.gov/vuln/detail/{{ vuln.cve }}">{{ vuln.cve }}</a>
-    {% else %} {{ vuln.cve }} {% endif %}
-    <!---->
-    {% if vuln.title %}&nbsp;&ndash;&nbsp;{{ vuln.title }}{% endif %}
-    <!---->
-    {% if vuln.fixed_version %}
-    <span class="audit-fixed-in">[Fixed in: {{ vuln.fixed_version }}]</span>
-    {% else %}
-    <span class="audit-fixed-in">[No fix available]</span>
-    {% endif %}
-  </li>
-  {% endfor %}
-</ul>
-{% endmacro %}
 <!---->
 {% if renderer_data %}
 <h2>{{ renderer_data['branch'] }}</h2>
@@ -74,54 +40,41 @@
 {% if not application['images'] %}
 <p>No container image found in the rendered Helm chart.</p>
 {% endif %}
-<!---->
-{% for image in application['images'] %}
-<p>
-  <code>{{ image['image'] or 'chart rendering failed' }}</code>
+<ul>
   <!---->
-  {% if image['via_sbom'] %}
-  <small class="audit-image-count">[via SBOM]</small>
-  {% endif %}
+  {% for image in application['images'] %}
+  <li>
+    <!---->
+    {% if image['output_name'] %}
+    <a href="{{ image['output_name'] }}"><code>{{ image['image'] }}</code></a>
+    {% else %}
+    <code>{{ image['image'] or 'chart rendering failed' }}</code>
+    {% endif %}
+    <!---->
+    {% if image['via_sbom'] %}
+    <small class="audit-image-count">[via SBOM]</small>
+    {% endif %}
+    <!---->
+    {% if image['scan_error'] %}
+    <span class="audit-scan-error">[{{ image['scan_error'] }}]</span>
+    {% elif image['skip_reason'] %}
+    <span class="audit-scan-skipped">[{{ image['skip_reason'] }}]</span>
+    {% elif image['critical_count'] %}
+    <span class="audit-severity-critical">[{{ image['critical_count'] }} critical]</span>
+    <!---->
+    {% if image['collapsed'] %}
+    <small class="audit-collapsed">[collapsed]</small>
+    {% endif %}
+    <!---->
+    {% elif image['image'] %}
+    <span class="audit-no-vulnerability">[no vulnerability]</span>
+    {% endif %}
+  </li>
   <!---->
-  {% if image['scan_error'] %}
-  <span class="audit-scan-error">[{{ image['scan_error'] }}]</span>
-  {% elif image['skip_reason'] %}
-  <span class="audit-scan-skipped">[{{ image['skip_reason'] }}]</span>
-  {% elif image['collapsed'] and image['critical_count'] %}
-  <span class="audit-collapsed">[{{ image['critical_count'] }} critical &ndash; collapsed]</span>
-  {% elif image['critical_count'] %}
-  <span class="audit-severity-critical">[{{ image['critical_count'] }} critical]</span>
-  {% elif image['low_severity_vulnerabilities'] %}
-  <span class="audit-no-vulnerability">[no critical vulnerability]</span>
-  {% else %}
-  <span class="audit-no-vulnerability">[no vulnerability]</span>
-  {% endif %}
-</p>
+  {% endfor %}
+  <!-- images -->
+</ul>
 <!---->
-{% if image['vulnerabilities'] and not image['collapsed'] %}
-<!---->
-{{ vulnerability_list(image['vulnerabilities']) }}
-<!---->
-{% endif %}
-<!---->
-{% if image['vulnerabilities'] and image['collapsed'] %}
-<details>
-  <summary>Vulnerabilities ({{ image['vulnerabilities'] | length }})</summary>
-  {{ vulnerability_list(image['vulnerabilities']) }}
-</details>
-{% endif %}
-<!---->
-{% if image['low_severity_vulnerabilities'] %}
-<details>
-  <summary>
-    Vulnerabilities below the display threshold ({{ image['low_severity_vulnerabilities'] | length }})
-  </summary>
-  {{ vulnerability_list(image['low_severity_vulnerabilities']) }}
-</details>
-{% endif %}
-<!---->
-{% endfor %}
-<!-- application images -->
 {% endfor %}
 <!-- applications -->
 {% endif %}

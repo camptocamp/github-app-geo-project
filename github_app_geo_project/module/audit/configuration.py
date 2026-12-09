@@ -122,7 +122,7 @@ DashboardSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'
 r"""
 Dashboard severity threshold.
 
-Minimum severity level to display on the Snyk output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
+Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)
 
 default: medium
 """
@@ -141,7 +141,7 @@ DashboardSeverityThreshold0 = Literal['low'] | Literal['medium'] | Literal['high
 r"""
 Dashboard severity threshold.
 
-Minimum severity level to display on the output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
+Minimum severity level to display on the output page, the vulnerabilities below are not displayed (low, medium, high, critical)
 
 default: critical
 """
@@ -444,7 +444,7 @@ SeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Liter
 r"""
 Severity threshold.
 
-Minimum severity level to display directly on the output pages, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
+Minimum severity level to scan and display on the container images output pages, the vulnerabilities below are neither scanned nor stored (low, medium, high, critical)
 
 default: critical
 """
@@ -489,7 +489,7 @@ SnykConfiguration = TypedDict('SnykConfiguration', {
     'excluded-files': list[str],
     # | Dashboard severity threshold.
     # | 
-    # | Minimum severity level to display on the Snyk output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
+    # | Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)
     # | 
     # | default: medium
     'dashboard-severity-threshold': "DashboardSeverityThreshold",
@@ -636,7 +636,7 @@ TrivyFilesystemConfiguration = TypedDict('TrivyFilesystemConfiguration', {
     'fix-severity-threshold': "FixSeverityThreshold",
     # | Dashboard severity threshold.
     # | 
-    # | Minimum severity level to display on the output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
+    # | Minimum severity level to display on the output page, the vulnerabilities below are not displayed (low, medium, high, critical)
     # | 
     # | default: critical
     'dashboard-severity-threshold': "DashboardSeverityThreshold0",
@@ -696,7 +696,7 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     'app-structure': "ApplicationDirectoryStructure",
     # | Severity threshold.
     # | 
-    # | Minimum severity level to display directly on the output pages, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)
+    # | Minimum severity level to scan and display on the container images output pages, the vulnerabilities below are neither scanned nor stored (low, medium, high, critical)
     # | 
     # | default: critical
     'severity-threshold': "SeverityThreshold",
@@ -715,7 +715,7 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     'excluded-apps': list[str],
     # | Collapsed images.
     # | 
-    # | List of application/image pattern pairs whose vulnerabilities are displayed collapsed on the images output page, for the images that are not accessible from the outside. `application` is a regex matched on the application directory path, `image` is a regex matched on the image reference without its digest (`@sha256:...`); an omitted pattern matches everything
+    # | List of application/image pattern pairs marked collapsed with a discrete badge on the images summary output page, for the images that are not accessible from the outside; their vulnerabilities are still counted and listed on their detail page. `application` is a regex matched on the application directory path, `image` is a regex matched on the image reference without its digest (`@sha256:...`); an omitted pattern matches everything
     # | 
     # | default:
     # |   []

@@ -66,8 +66,6 @@
   <span class="audit-scan-error">[{{ image['scan_error'] }}]</span>
   {% elif image['critical_count'] %}
   <span class="audit-severity-critical">[{{ image['critical_count'] }} critical]</span>
-  {% elif image['low_severity_vulnerabilities'] %}
-  <span class="audit-no-vulnerability">[no critical vulnerability]</span>
   {% else %}
   <span class="audit-no-vulnerability">[no vulnerability]</span>
   {% endif %}
@@ -94,30 +92,5 @@
 </ul>
 {% endif %}
 <!---->
-{% if image['low_severity_vulnerabilities'] %}
-<details>
-  <summary>
-    Vulnerabilities below the display threshold ({{ image['low_severity_vulnerabilities'] | length }})
-  </summary>
-  <ul>
-    {% for vuln in image['low_severity_vulnerabilities'] %}
-    <li>
-      <span class="audit-severity-{{ vuln.severity }}">[{{ vuln.severity | upper }}]</span>
-      {{ vuln.package }}@{{ vuln.installed_version }}: {% if vuln.cve.startswith('CVE-') %}
-      <a href="https://nvd.nist.gov/vuln/detail/{{ vuln.cve }}">{{ vuln.cve }}</a>
-      {% else %} {{ vuln.cve }} {% endif %}
-      <!---->
-      {% if vuln.title %}&nbsp;&ndash;&nbsp;{{ vuln.title }}{% endif %}
-      <!---->
-      {% if vuln.fixed_version %}
-      <span class="audit-fixed-in">[Fixed in: {{ vuln.fixed_version }}]</span>
-      {% else %}
-      <span class="audit-fixed-in">[No fix available]</span>
-      {% endif %}
-    </li>
-    {% endfor %}
-  </ul>
-</details>
-{% endif %}
 <!-- published images -->
 {% endfor %} {% endif %}

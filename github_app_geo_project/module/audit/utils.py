@@ -2059,8 +2059,6 @@ class TrivyImage(BaseModel):
     """Number of vulnerabilities at or above the configured severity threshold."""
     vulnerabilities: list[TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
-    low_severity_vulnerabilities: list[TrivyVulnerability] = []
-    """The reported vulnerabilities below the configured severity threshold."""
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     skip_reason: str = ""
@@ -2068,7 +2066,7 @@ class TrivyImage(BaseModel):
     via_sbom: bool = False
     """True when the scan was performed on the downloaded SBOM attestation instead of the image."""
     collapsed: bool = False
-    """True when the vulnerabilities are displayed collapsed, from the `collapsed-images` configuration."""
+    """True when the image is marked collapsed, from the `collapsed-images` configuration."""
 
 
 class TrivyApplication(BaseModel):
@@ -2108,8 +2106,6 @@ class TrivyPublishedImage(BaseModel):
     """Number of vulnerabilities at or above the configured severity threshold."""
     vulnerabilities: list[TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
-    low_severity_vulnerabilities: list[TrivyVulnerability] = []
-    """The reported vulnerabilities below the configured severity threshold."""
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     via_sbom: bool = False
@@ -2133,6 +2129,24 @@ class TrivyPublishedReport(BaseModel):
 
 _TRIVY_ALL_SEVERITIES = "LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN"
 """Trivy reports UNKNOWN severities only when they are part of the requested severity list."""
+
+_TRIVY_SEVERITY_NAMES: tuple[str, ...] = ("low", "medium", "high", "critical")
+"""The known Trivy severity names in increasing order, the keys of `SEVERITY_ORDER`."""
+
+
+def _scan_severities_argument(severity: str) -> str:
+    """
+    Build the `--severity=` value of an image scan for a display threshold.
+
+    Only the severities at or above the threshold are requested, vulnerabilities below the
+    threshold are not collected anymore. The `UNKNOWN` severity is requested only when the
+    threshold is the lowest one, where it sits together with the known severities.
+    """
+    min_severity = SEVERITY_ORDER.get(severity, SEVERITY_ORDER["critical"])
+    names = [name.upper() for name in _TRIVY_SEVERITY_NAMES if SEVERITY_ORDER[name] >= min_severity]
+    if min_severity <= SEVERITY_ORDER["low"]:
+        names.append("UNKNOWN")
+    return ",".join(names)
 
 
 def _trivy_image_vulnerability_sort_key(vulnerability: TrivyVulnerability) -> tuple[int, str, str]:
@@ -2451,9 +2465,8 @@ async def scan_image(
     """
     Scan a single container image with Trivy and return the reported vulnerabilities.
 
-    Every severity is scanned; ``severity`` is the display threshold: the vulnerabilities
-    at or above it are returned in ``vulnerabilities``, the ones below in
-    ``low_severity_vulnerabilities``.
+    ``severity`` is the display threshold: only the vulnerabilities at or above it are
+    scanned and returned.
 
     When the image has a SBOM attestation signed by the GitHub organization owning its
     namespace, the (small) attestation is downloaded and scanned with ``trivy sbom``
@@ -2471,7 +2484,7 @@ async def scan_image(
 
     arguments = [
         "--format=json",
-        f"--severity={_TRIVY_ALL_SEVERITIES}",
+        f"--severity={_scan_severities_argument(severity)}",
         "--exit-code=0",
     ]
     if ignore_unfixed:
@@ -2518,17 +2531,17 @@ async def scan_image(
 
     if not success or stdout is None:
         return TrivyImage(image=image, scan_error=_trivy_failure_reason(image, message))
+    # Trivy already filters with the `--severity` argument, this second filter is a safety net
+    # against an unexpected severity reported by the database
     min_severity = SEVERITY_ORDER.get(severity, SEVERITY_ORDER["critical"])
-    reported = sorted(_parse_trivy_report(stdout), key=_trivy_image_vulnerability_sort_key)
-    vulnerabilities = [vuln for vuln in reported if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity]
-    low_severity_vulnerabilities = [
-        vuln for vuln in reported if SEVERITY_ORDER.get(vuln.severity, 0) < min_severity
+    vulnerabilities = [
+        vuln for vuln in _parse_trivy_report(stdout) if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity
     ]
+    vulnerabilities.sort(key=_trivy_image_vulnerability_sort_key)
     return TrivyImage(
         image=image,
         critical_count=len(vulnerabilities),
         vulnerabilities=vulnerabilities,
-        low_severity_vulnerabilities=low_severity_vulnerabilities,
         via_sbom=via_sbom,
     )
 
@@ -2935,7 +2948,6 @@ async def trivy_published_images(
                 versions=sorted(group["versions"]),
                 critical_count=result.critical_count,
                 vulnerabilities=result.vulnerabilities,
-                low_severity_vulnerabilities=result.low_severity_vulnerabilities,
                 scan_error=result.scan_error,
                 via_sbom=result.via_sbom,
             )
