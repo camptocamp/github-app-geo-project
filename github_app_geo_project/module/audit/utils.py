@@ -4607,7 +4607,9 @@ async def trivy_filesystem(
         short_messages.append(message)
         summary_parts.append((message, severity))
 
-    for severity, number in sorted(counts.items()):
+    # Sorted by decreasing severity (critical first), not alphabetically, which would put
+    # `low` between `high` and `medium`
+    for severity, number in sorted(counts.items(), key=lambda item: -SEVERITY_ORDER.get(item[0], 0)):
         if number:
             append_message(f"{number} {severity} vulnerabilities", severity)
     if applied_fixes:
@@ -4616,7 +4618,8 @@ async def trivy_filesystem(
     if pinned_by_file:
         append_message(f"{sum(len(items) for items in pinned_by_file.values())} fixes pinned")
     if skipped_fixes:
-        append_message(f"{len(skipped_fixes)} fixes skipped")
+        skipped_word = "fix" if len(skipped_fixes) == 1 else "fixes"
+        append_message(f"{len(skipped_fixes)} package {skipped_word} skipped")
 
     return TrivyFilesystemResult(
         messages=result,

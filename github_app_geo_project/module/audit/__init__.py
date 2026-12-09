@@ -76,10 +76,12 @@ _PRIORITY_TRIVY_FILESYSTEM = module.PRIORITY_CRON + 6
 """Priority of the audit `trivy-filesystem` jobs (serialized by `_TRIVY_LOCK`)."""
 
 _SUMMARY_CLASSES = {
-    "critical": "text-danger fw-bold",
-    "high": "text-warning fw-bold",
+    "critical": "audit-severity-critical",
+    "high": "audit-severity-high",
+    "medium": "audit-severity-medium",
+    "low": "audit-severity-low",
 }
-"""Bootstrap classes of the transversal dashboard summary parts, by vulnerability severity."""
+"""Severity CSS classes of the transversal dashboard summary parts, by vulnerability severity."""
 
 
 class _TransversalStatusPart(BaseModel):
@@ -184,7 +186,7 @@ class _DashboardSummaryPart(TypedDict):
 
     text: str
     css_class: str
-    """The Bootstrap classes colorizing the part, empty for a neutral part."""
+    """The CSS classes colorizing the part, empty for a neutral part."""
 
 
 class _DashboardBranch(TypedDict):
@@ -208,6 +210,8 @@ class _DashboardTypeEntry(TypedDict):
 
     name: str
     summary: str
+    summary_parts: list[_DashboardSummaryPart]
+    """The severity-colored parts of the summary, empty when the summary has no breakdown."""
     status: str
     logs_url: str | None
     output_url: str | None
@@ -2359,6 +2363,13 @@ class Audit(
                     entry = _DashboardTypeEntry(
                         name=type_key,
                         summary=type_data.summary,
+                        summary_parts=[
+                            _DashboardSummaryPart(
+                                text=part.text,
+                                css_class=_SUMMARY_CLASSES.get(part.severity, ""),
+                            )
+                            for part in type_data.summary_parts
+                        ],
                         status=type_data.status,
                         logs_url=type_data.logs_url,
                         output_url=type_data.output_url,

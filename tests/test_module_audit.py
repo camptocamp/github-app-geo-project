@@ -1602,14 +1602,14 @@ def test_get_transversal_dashboard_only_trivy_checks() -> None:
                         ),
                         "Trivy filesystem check/fix 1.21": _TransversalStatusTool(
                             name="Trivy filesystem check/fix 1.21",
-                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 package fix skipped",
                             summary_parts=[
                                 _TransversalStatusPart(
                                     text="5 critical vulnerabilities",
                                     severity="critical",
                                 ),
                                 _TransversalStatusPart(text="24 high vulnerabilities", severity="high"),
-                                _TransversalStatusPart(text="1 fixes skipped"),
+                                _TransversalStatusPart(text="1 package fix skipped"),
                             ],
                             status="success",
                         ),
@@ -1632,11 +1632,11 @@ def test_get_transversal_dashboard_only_trivy_checks() -> None:
         {"name": "1.2", "summary": "", "summary_parts": [], "status": "error"},
         {
             "name": "1.21",
-            "summary": "5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+            "summary": "5 critical vulnerabilities, 24 high vulnerabilities, 1 package fix skipped",
             "summary_parts": [
-                {"text": "5 critical vulnerabilities", "css_class": "text-danger fw-bold"},
-                {"text": "24 high vulnerabilities", "css_class": "text-warning fw-bold"},
-                {"text": "1 fixes skipped", "css_class": ""},
+                {"text": "5 critical vulnerabilities", "css_class": "audit-severity-critical"},
+                {"text": "24 high vulnerabilities", "css_class": "audit-severity-high"},
+                {"text": "1 package fix skipped", "css_class": ""},
             ],
             "status": "success",
         },
@@ -1706,6 +1706,12 @@ def _dashboard_status() -> _TransversalStatus:
                     "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
                         name="Trivy filesystem check/fix 1.2",
                         summary="5 critical vulnerabilities",
+                        summary_parts=[
+                            _TransversalStatusPart(
+                                text="5 critical vulnerabilities",
+                                severity="critical",
+                            ),
+                        ],
                         status="success",
                         output_url="https://example.com/output/trivy-filesystem",
                         pull_request_url="https://example.com/pr/1",
@@ -1746,6 +1752,7 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
         {
             "name": "Cleanup",
             "summary": "Everything is clean",
+            "summary_parts": [],
             "status": "success",
             "logs_url": None,
             "output_url": None,
@@ -1754,6 +1761,7 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
         {
             "name": "Outdated version",
             "summary": "1 version outdated",
+            "summary_parts": [],
             "status": "success",
             "logs_url": None,
             "output_url": None,
@@ -1767,6 +1775,7 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                 {
                     "name": "Snyk check/fix 1.2",
                     "summary": "3 vulnerabilities",
+                    "summary_parts": [],
                     "status": "success",
                     "logs_url": "https://example.com/logs/snyk",
                     "output_url": "https://example.com/output/snyk",
@@ -1775,6 +1784,9 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                 {
                     "name": "Trivy filesystem check/fix 1.2",
                     "summary": "5 critical vulnerabilities",
+                    "summary_parts": [
+                        {"text": "5 critical vulnerabilities", "css_class": "audit-severity-critical"},
+                    ],
                     "status": "success",
                     "logs_url": None,
                     "output_url": "https://example.com/output/trivy-filesystem",
@@ -1788,6 +1800,7 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                 {
                     "name": "Trivy images main",
                     "summary": "",
+                    "summary_parts": [],
                     "status": "error",
                     "logs_url": "https://example.com/logs/images",
                     "output_url": None,
@@ -1825,6 +1838,8 @@ async def test_render_dashboard_repository() -> None:
 
     assert "<h2>owner/repo</h2>" in html
     assert "<strong>Cleanup</strong>: Everything is clean," in html
+    # The Trivy filesystem summary is rendered with the severity-colored parts
+    assert '<span class="audit-severity-critical">5 critical vulnerabilities</span>' in html
     assert "<h3>1.2</h3>" in html
     assert '<a href="https://example.com/logs/snyk">Logs</a>' in html
     assert '<a href="https://example.com/output/trivy-filesystem">Output</a>' in html
@@ -2801,7 +2816,7 @@ async def test_dashboard_renders_trivy_filesystem_summary() -> None:
                         ),
                         "Trivy filesystem check/fix 1.21": _TransversalStatusTool(
                             name="Trivy filesystem check/fix 1.21",
-                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 package fix skipped",
                             summary_parts=[
                                 _TransversalStatusPart(
                                     text="5 critical vulnerabilities",
@@ -2809,7 +2824,7 @@ async def test_dashboard_renders_trivy_filesystem_summary() -> None:
                                 ),
                                 _TransversalStatusPart(text="24 high vulnerabilities", severity="high"),
                                 _TransversalStatusPart(text="14 medium vulnerabilities", severity="medium"),
-                                _TransversalStatusPart(text="1 fixes skipped"),
+                                _TransversalStatusPart(text="1 package fix skipped"),
                             ],
                             status="success",
                             logs_url="https://example.com/logs/1",
@@ -2831,11 +2846,11 @@ async def test_dashboard_renders_trivy_filesystem_summary() -> None:
     output = Audit().get_transversal_dashboard(context)
     html = await render_template(output.renderer, output.data, nonce="the-nonce")
 
-    # Only the critical vulnerabilities are red, the high ones orange, the rest plain
-    assert '<span class="text-danger fw-bold">5 critical vulnerabilities</span>,' in html
-    assert '<span class="text-warning fw-bold">24 high vulnerabilities</span>,' in html
-    assert '<span class="">14 medium vulnerabilities</span>,' in html
-    assert '<span class="">1 fixes skipped</span>' in html
+    # The vulnerabilities are colored by severity, the non-severity parts stay plain
+    assert '<span class="audit-severity-critical">5 critical vulnerabilities</span>,' in html
+    assert '<span class="audit-severity-high">24 high vulnerabilities</span>,' in html
+    assert '<span class="audit-severity-medium">14 medium vulnerabilities</span>,' in html
+    assert '<span class="">1 package fix skipped</span>' in html
     # The clean branch is displayed with its name only
     assert "<strong>1.2</strong>" in html
     # No other check entry and no link is displayed
@@ -2854,7 +2869,7 @@ async def test_dashboard_renders_summary_without_parts() -> None:
                     types={
                         "Trivy filesystem check/fix 1.21": _TransversalStatusTool(
                             name="Trivy filesystem check/fix 1.21",
-                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 package fix skipped",
                             status="success",
                         ),
                     }
@@ -2868,8 +2883,8 @@ async def test_dashboard_renders_summary_without_parts() -> None:
     html = await render_template(output.renderer, output.data, nonce="the-nonce")
 
     assert (
-        '<span class="text-danger fw-bold">'
-        "5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped"
+        '<span class="audit-severity-critical">'
+        "5 critical vulnerabilities, 24 high vulnerabilities, 1 package fix skipped"
         "</span>"
     ) in html
 
@@ -2898,7 +2913,7 @@ async def test_dashboard_renders_error_status() -> None:
     output = Audit().get_transversal_dashboard(context)
     html = await render_template(output.renderer, output.data, nonce="the-nonce")
 
-    assert '<span class="text-danger fw-bold">Error while scanning the dependencies</span>' in html
+    assert '<span class="audit-severity-critical">Error while scanning the dependencies</span>' in html
     assert '<span class="text-danger">[Error]</span>' in html
 
 
@@ -4296,6 +4311,7 @@ async def test_trivy_filesystem_flow(tmp_path: Path, caplog: pytest.LogCaptureFi
     before = [
         _dependency_vulnerability(),
         _dependency_vulnerability(severity="medium", vuln_id="CVE-MED", fixed="1.26.5"),
+        _dependency_vulnerability(severity="low", vuln_id="CVE-LOW", fixed="1.26.6"),
     ]
     with (
         patch.object(
@@ -4336,6 +4352,7 @@ async def test_trivy_filesystem_flow(tmp_path: Path, caplog: pytest.LogCaptureFi
     assert [vuln.snyk_id for vulns in result.fixed_vulnerabilities.values() for vuln in vulns] == [
         "CVE-2023-45803",
         "CVE-MED",
+        "CVE-LOW",
     ]
     assert result.vulnerabilities == {}
     assert [skipped_fix.message() for skipped_fix in result.skipped_fixes] == [
@@ -4346,14 +4363,15 @@ async def test_trivy_filesystem_flow(tmp_path: Path, caplog: pytest.LogCaptureFi
     assert "Fix skipped: django 3.2.0 in `poetry.lock`: no fixed version available" in caplog.text
     assert "poetry lock log" in caplog.text
     assert "1 high vulnerabilities" in result.short_messages
-    assert "2 vulnerabilities fixed" in result.short_messages
-    assert "1 fixes skipped" in result.short_messages
-    # The dashboard parts carry the severity of each message to color it
+    assert "3 vulnerabilities fixed" in result.short_messages
+    assert "1 package fix skipped" in result.short_messages
+    # The dashboard parts carry the severity of each message to color it, in decreasing severity
     assert result.summary_parts == [
         ("1 high vulnerabilities", "high"),
         ("1 medium vulnerabilities", "medium"),
-        ("2 vulnerabilities fixed", ""),
-        ("1 fixes skipped", ""),
+        ("1 low vulnerabilities", "low"),
+        ("3 vulnerabilities fixed", ""),
+        ("1 package fix skipped", ""),
     ]
 
 
@@ -4839,11 +4857,11 @@ async def test_process_trivy_filesystem_flow() -> None:
     )
     audit_result = audit_utils.TrivyFilesystemResult(
         messages=[],
-        short_messages=["1 high vulnerabilities", "1 vulnerability fixed", "2 fixes skipped"],
+        short_messages=["1 high vulnerabilities", "1 vulnerability fixed", "2 package fixes skipped"],
         summary_parts=[
             ("1 high vulnerabilities", "high"),
             ("1 vulnerability fixed", ""),
-            ("2 fixes skipped", ""),
+            ("2 package fixes skipped", ""),
         ],
         success=True,
         vulnerabilities={"poetry.lock": [remaining]},
@@ -4911,7 +4929,7 @@ async def test_process_trivy_filesystem_flow() -> None:
     assert short_message[:3] == [
         "1 high vulnerabilities",
         "1 vulnerability fixed",
-        "2 fixes skipped",
+        "2 package fixes skipped",
     ]
 
     mock_add_output.assert_awaited_once()
@@ -4954,7 +4972,7 @@ async def test_process_trivy_filesystem_flow() -> None:
     assert [(part.text, part.severity) for part in entry.summary_parts] == [
         ("1 high vulnerabilities", "high"),
         ("1 vulnerability fixed", ""),
-        ("2 fixes skipped", ""),
+        ("2 package fixes skipped", ""),
     ]
     assert entry.output_url == "https://example.com/output/owner/repo/trivy-filesystem-1.2"
     assert entry.pull_request_url == "https://github.com/owner/repo/pull/1"
