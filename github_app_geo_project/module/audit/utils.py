@@ -3052,6 +3052,8 @@ class TrivyFilesystemResult(NamedTuple):
     """The output messages (scan and fix details)."""
     short_messages: list[str]
     """The dashboard's messages (with a resume of the vulnerabilities)."""
+    summary_parts: list[tuple[str, str]]
+    """The summary messages paired with their severity, empty severity for the non-vulnerability messages."""
     success: bool
     """Is on success (scan errors only, skipped fixes are reported but not errors)."""
     vulnerabilities: dict[str, list[VulnerabilityData]]
@@ -4472,6 +4474,7 @@ async def trivy_filesystem(
                 ),
             ],
             short_messages=["Error while scanning the dependencies"],
+            summary_parts=[],
             success=False,
             vulnerabilities={},
             fixed_vulnerabilities={},
@@ -4584,22 +4587,29 @@ async def trivy_filesystem(
             fixed = fixed_dependency_vulnerabilities(vulnerabilities_before, vulnerabilities_after)
             applied_fixes = sum(len(items) for items in fixed.values())
 
-    short_messages = [
-        f"{number} {severity} vulnerabilities" for severity, number in sorted(counts.items()) if number
-    ]
+    short_messages: list[str] = []
+    summary_parts: list[tuple[str, str]] = []
+
+    def append_message(message: str, severity: str = "") -> None:
+        """Add a message to the plain summary and to the severity-colored dashboard parts."""
+        short_messages.append(message)
+        summary_parts.append((message, severity))
+
+    for severity, number in sorted(counts.items()):
+        if number:
+            append_message(f"{number} {severity} vulnerabilities", severity)
     if applied_fixes:
         fixed_word = "vulnerability" if applied_fixes == 1 else "vulnerabilities"
-        short_messages.append(f"{applied_fixes} {fixed_word} fixed")
+        append_message(f"{applied_fixes} {fixed_word} fixed")
     if pinned_by_file:
-        short_messages.append(
-            f"{sum(len(items) for items in pinned_by_file.values())} fixes pinned",
-        )
+        append_message(f"{sum(len(items) for items in pinned_by_file.values())} fixes pinned")
     if skipped_fixes:
-        short_messages.append(f"{len(skipped_fixes)} fixes skipped")
+        append_message(f"{len(skipped_fixes)} fixes skipped")
 
     return TrivyFilesystemResult(
         messages=result,
         short_messages=short_messages,
+        summary_parts=summary_parts,
         success=success,
         vulnerabilities=vulnerabilities_after,
         fixed_vulnerabilities=fixed,

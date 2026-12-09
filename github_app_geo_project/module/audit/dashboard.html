@@ -5,8 +5,18 @@
 <ul>
   {% for branch in repo['branches'] %}
   <li>
-    <strong>{{ branch['name'] }}</strong>{% if branch['summary'] %}:
-    <span class="text-danger fw-bold">{{ branch['summary'] }}</span>{% endif %}
+    <strong>{{ branch['name'] }}</strong>{% if branch['summary_parts'] %}:
+    <!---->
+    {% for part in branch['summary_parts'] %}
+    <!---->
+    <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+    <!---->
+    {% endfor %}
+    <!---->
+    {% elif branch['summary'] %}:
+    <span class="text-danger fw-bold">{{ branch['summary'] }}</span>
+    <!---->
+    {% endif %}
     <!---->
     {% if branch['status'] == 'error' %}<span class="text-danger">[Error]</span>{% endif %}
   </li>

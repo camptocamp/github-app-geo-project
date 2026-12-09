@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-09
+
+### Changed
+
+- **Audit**: On the transversal dashboard (`/dashboard/audit`), the summary of the `Trivy filesystem check/fix <version>` entries is colored per severity instead of being entirely red: the critical vulnerabilities in red, the high ones in orange and the lower severities and the `N vulnerabilities fixed`/`N fixes pinned`/`N fixes skipped` mentions in the normal text color. A summary stored by an older run, that has no per-severity breakdown, is still displayed entirely in red until the next audit run.
+
 ## 2026-12-04
 
 ### Added

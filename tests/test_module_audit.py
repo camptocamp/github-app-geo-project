@@ -40,6 +40,7 @@ from github_app_geo_project.module.audit import (
     _process_trivy_published,
     _remove_dashboard_vuln_section,
     _TransversalStatus,
+    _TransversalStatusPart,
     _TransversalStatusRepo,
     _TransversalStatusTool,
     _vulnerability_status,
@@ -1561,6 +1562,14 @@ def test_get_transversal_dashboard_only_trivy_filesystem() -> None:
                         "Trivy filesystem check/fix 1.21": _TransversalStatusTool(
                             name="Trivy filesystem check/fix 1.21",
                             summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+                            summary_parts=[
+                                _TransversalStatusPart(
+                                    text="5 critical vulnerabilities",
+                                    severity="critical",
+                                ),
+                                _TransversalStatusPart(text="24 high vulnerabilities", severity="high"),
+                                _TransversalStatusPart(text="1 fixes skipped"),
+                            ],
                             status="success",
                         ),
                         "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
@@ -1579,10 +1588,15 @@ def test_get_transversal_dashboard_only_trivy_filesystem() -> None:
 
     repository = output.data["repositories"][0]
     assert repository["branches"] == [
-        {"name": "1.2", "summary": "", "status": "error"},
+        {"name": "1.2", "summary": "", "summary_parts": [], "status": "error"},
         {
             "name": "1.21",
             "summary": "5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+            "summary_parts": [
+                {"text": "5 critical vulnerabilities", "css_class": "text-danger fw-bold"},
+                {"text": "24 high vulnerabilities", "css_class": "text-warning fw-bold"},
+                {"text": "1 fixes skipped", "css_class": ""},
+            ],
             "status": "success",
         },
     ]
@@ -2532,7 +2546,7 @@ async def test_process_snyk_branch_ghci_configuration() -> None:
 
 @pytest.mark.asyncio
 async def test_dashboard_renders_trivy_filesystem_summary() -> None:
-    """The dashboard renders only the Trivy filesystem summaries, in red and without links."""
+    """The dashboard renders only the Trivy filesystem summaries, without links."""
     context = module.TransversalDashboardContext(
         status=_TransversalStatus(
             updated={"owner/repo": dt.datetime.now(dt.UTC)},
@@ -2548,6 +2562,15 @@ async def test_dashboard_renders_trivy_filesystem_summary() -> None:
                         "Trivy filesystem check/fix 1.21": _TransversalStatusTool(
                             name="Trivy filesystem check/fix 1.21",
                             summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+                            summary_parts=[
+                                _TransversalStatusPart(
+                                    text="5 critical vulnerabilities",
+                                    severity="critical",
+                                ),
+                                _TransversalStatusPart(text="24 high vulnerabilities", severity="high"),
+                                _TransversalStatusPart(text="14 medium vulnerabilities", severity="medium"),
+                                _TransversalStatusPart(text="1 fixes skipped"),
+                            ],
                             status="success",
                             logs_url="https://example.com/logs/1",
                             output_url="https://example.com/output/1",
@@ -2568,16 +2591,47 @@ async def test_dashboard_renders_trivy_filesystem_summary() -> None:
     output = Audit().get_transversal_dashboard(context)
     html = await render_template(output.renderer, output.data, nonce="the-nonce")
 
-    assert (
-        '<span class="text-danger fw-bold">'
-        "5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped"
-        "</span>"
-    ) in html
+    # Only the critical vulnerabilities are red, the high ones orange, the rest plain
+    assert '<span class="text-danger fw-bold">5 critical vulnerabilities</span>,' in html
+    assert '<span class="text-warning fw-bold">24 high vulnerabilities</span>,' in html
+    assert '<span class="">14 medium vulnerabilities</span>,' in html
+    assert '<span class="">1 fixes skipped</span>' in html
     # The clean branch is displayed with its name only
     assert "<strong>1.2</strong>" in html
     # No other check entry and no link is displayed
     assert "Everything is clean" not in html
     assert "<a href" not in html.split("</h2>", 1)[1]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_renders_summary_without_parts() -> None:
+    """A stored summary without severity parts (legacy status) is rendered in red."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy filesystem check/fix 1.21": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.21",
+                            summary="5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped",
+                            status="success",
+                        ),
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+    html = await render_template(output.renderer, output.data, nonce="the-nonce")
+
+    assert (
+        '<span class="text-danger fw-bold">'
+        "5 critical vulnerabilities, 24 high vulnerabilities, 1 fixes skipped"
+        "</span>"
+    ) in html
 
 
 @pytest.mark.asyncio
@@ -3980,6 +4034,13 @@ async def test_trivy_filesystem_flow(tmp_path: Path, caplog: pytest.LogCaptureFi
     assert "1 high vulnerabilities" in result.short_messages
     assert "2 vulnerabilities fixed" in result.short_messages
     assert "1 fixes skipped" in result.short_messages
+    # The dashboard parts carry the severity of each message to color it
+    assert result.summary_parts == [
+        ("1 high vulnerabilities", "high"),
+        ("1 medium vulnerabilities", "medium"),
+        ("2 vulnerabilities fixed", ""),
+        ("1 fixes skipped", ""),
+    ]
 
 
 @pytest.mark.asyncio
@@ -4045,6 +4106,8 @@ async def test_trivy_filesystem_scan_failure(tmp_path: Path) -> None:
         )
     assert not result.success
     assert result.short_messages == ["Error while scanning the dependencies"]
+    # No severity breakdown: the dashboard falls back to the plain red summary
+    assert result.summary_parts == []
 
 
 def _gradle_dependency_vulnerability(
@@ -4464,6 +4527,11 @@ async def test_process_trivy_filesystem_flow() -> None:
     audit_result = audit_utils.TrivyFilesystemResult(
         messages=[],
         short_messages=["1 high vulnerabilities", "1 vulnerability fixed", "2 fixes skipped"],
+        summary_parts=[
+            ("1 high vulnerabilities", "high"),
+            ("1 vulnerability fixed", ""),
+            ("2 fixes skipped", ""),
+        ],
         success=True,
         vulnerabilities={"poetry.lock": [remaining]},
         fixed_vulnerabilities={"requirements.txt": [fixed]},
@@ -4574,6 +4642,12 @@ async def test_process_trivy_filesystem_flow() -> None:
     assert "Trivy filesystem check/fix 1.2" in types
     entry = types["Trivy filesystem check/fix 1.2"]
     assert entry.status == "success"
+    # The severity parts are stored to color the transversal dashboard summary
+    assert [(part.text, part.severity) for part in entry.summary_parts] == [
+        ("1 high vulnerabilities", "high"),
+        ("1 vulnerability fixed", ""),
+        ("2 fixes skipped", ""),
+    ]
     assert entry.output_url == "https://example.com/output/owner/repo/trivy-filesystem-1.2"
     assert entry.pull_request_url == "https://github.com/owner/repo/pull/1"
 
