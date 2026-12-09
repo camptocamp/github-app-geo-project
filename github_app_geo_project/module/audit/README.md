@@ -420,8 +420,9 @@ The vulnerability dashboard is displayed on the web UI at `/dashboard/audit` (th
 
 The overview page is simplified: for each repository it lists the branches with the summary of the
 `Trivy filesystem check/fix <version>` — for example
-`5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 fixes skipped` —
-and of the `Trivy images <branch>` / `Trivy published images <branch>` checks, colored per severity.
+`5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 package fix skipped` —
+listed in decreasing severity order and colored per severity, and of the
+`Trivy images <branch>` / `Trivy published images <branch>` checks, colored per severity.
 ArgoCD deployment repositories that have no `SECURITY.md` (and therefore no Trivy filesystem check)
 appear with their images checks. A branch without any finding shows its name only, a failed scan is
 flagged with an `[Error]` marker, and a branch with several Trivy checks on the same name is displayed
@@ -431,8 +432,9 @@ displayed on the overview; a repository without any Trivy entry does not appear.
 
 The repository links navigate to the dashboard filtered to a single repository with
 `?repository=<owner>/<repo>`. This filtered page shows the full details: every check entry of the
-repository (the global checks and, per branch, all the check types) with its summary, its `[Error]`
-marker and the `Logs`/`Output`/`Pull request` links. The detailed reports are also accessible from the
+repository (the global checks and, per branch, all the check types) with its summary — the Trivy
+filesystem ones colored per severity —, its `[Error]` marker and the `Logs`/`Output`/`Pull request`
+links. The detailed reports are also accessible from the
 `Output` page linked in the pull request bodies and from the project page
 (`/project/<owner>/<repository>`, `Last outputs`).
 
