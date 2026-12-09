@@ -1602,6 +1602,170 @@ def test_get_transversal_dashboard_only_trivy_filesystem() -> None:
     ]
 
 
+def _dashboard_status() -> _TransversalStatus:
+    """A transversal status with global and per-branch check entries for two repositories."""
+    now = dt.datetime.now(dt.UTC)
+    return _TransversalStatus(
+        updated={"owner/repo": now, "other/repo": now},
+        repositories={
+            "owner/repo": _TransversalStatusRepo(
+                types={
+                    "Cleanup": _TransversalStatusTool(
+                        name="Cleanup",
+                        summary="Everything is clean",
+                        status="success",
+                    ),
+                    "Outdated version": _TransversalStatusTool(
+                        name="Outdated version",
+                        summary="1 version outdated",
+                        status="success",
+                    ),
+                    "Snyk check/fix 1.2": _TransversalStatusTool(
+                        name="Snyk check/fix 1.2",
+                        summary="3 vulnerabilities",
+                        status="success",
+                        logs_url="https://example.com/logs/snyk",
+                        output_url="https://example.com/output/snyk",
+                    ),
+                    "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
+                        name="Trivy filesystem check/fix 1.2",
+                        summary="5 critical vulnerabilities",
+                        status="success",
+                        output_url="https://example.com/output/trivy-filesystem",
+                        pull_request_url="https://example.com/pr/1",
+                    ),
+                    "Trivy images main": _TransversalStatusTool(
+                        name="Trivy images main",
+                        summary="",
+                        status="error",
+                        logs_url="https://example.com/logs/images",
+                    ),
+                }
+            ),
+            "other/repo": _TransversalStatusRepo(
+                types={
+                    "Trivy filesystem check/fix 2.0": _TransversalStatusTool(
+                        name="Trivy filesystem check/fix 2.0",
+                        summary="1 high vulnerability",
+                        status="success",
+                    )
+                }
+            ),
+        },
+    )
+
+
+def test_get_transversal_dashboard_repository_filter_details() -> None:
+    """The view filtered to a single repository shows every check with its links."""
+    context = module.TransversalDashboardContext(
+        status=_dashboard_status(),
+        params={"repository": "owner/repo"},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+
+    assert output.renderer == "github_app_geo_project:module/audit/repository.html"
+    assert output.data["repository"] == "owner/repo"
+    assert output.data["global_types"] == [
+        {
+            "name": "Cleanup",
+            "summary": "Everything is clean",
+            "status": "success",
+            "logs_url": None,
+            "output_url": None,
+            "pull_request_url": None,
+        },
+        {
+            "name": "Outdated version",
+            "summary": "1 version outdated",
+            "status": "success",
+            "logs_url": None,
+            "output_url": None,
+            "pull_request_url": None,
+        },
+    ]
+    assert output.data["branches"] == [
+        {
+            "name": "1.2",
+            "types": [
+                {
+                    "name": "Snyk check/fix 1.2",
+                    "summary": "3 vulnerabilities",
+                    "status": "success",
+                    "logs_url": "https://example.com/logs/snyk",
+                    "output_url": "https://example.com/output/snyk",
+                    "pull_request_url": None,
+                },
+                {
+                    "name": "Trivy filesystem check/fix 1.2",
+                    "summary": "5 critical vulnerabilities",
+                    "status": "success",
+                    "logs_url": None,
+                    "output_url": "https://example.com/output/trivy-filesystem",
+                    "pull_request_url": "https://example.com/pr/1",
+                },
+            ],
+        },
+        {
+            "name": "main",
+            "types": [
+                {
+                    "name": "Trivy images main",
+                    "summary": "",
+                    "status": "error",
+                    "logs_url": "https://example.com/logs/images",
+                    "output_url": None,
+                    "pull_request_url": None,
+                },
+            ],
+        },
+    ]
+
+
+def test_get_transversal_dashboard_repository_filter_unknown() -> None:
+    """A filter on an unknown repository renders an empty page."""
+    context = module.TransversalDashboardContext(
+        status=_dashboard_status(),
+        params={"repository": "unknown/repo"},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+
+    assert output.data["repository"] == ""
+    assert output.data["global_types"] == []
+    assert output.data["branches"] == []
+
+
+@pytest.mark.asyncio
+async def test_render_dashboard_repository() -> None:
+    """The detailed repository view renders the check names, summaries and links."""
+    context = module.TransversalDashboardContext(
+        status=_dashboard_status(),
+        params={"repository": "owner/repo"},
+    )
+    output = Audit().get_transversal_dashboard(context)
+
+    html = await render_template(output.renderer, output.data)
+
+    assert "<h2>owner/repo</h2>" in html
+    assert "<strong>Cleanup</strong>: Everything is clean," in html
+    assert "<h3>1.2</h3>" in html
+    assert '<a href="https://example.com/logs/snyk">Logs</a>' in html
+    assert '<a href="https://example.com/output/trivy-filesystem">Output</a>' in html
+    assert '<a href="https://example.com/pr/1">Pull request</a>' in html
+    assert '<span class="text-danger">[Error]</span>' in html
+
+
+@pytest.mark.asyncio
+async def test_render_dashboard_repository_unknown() -> None:
+    """An unknown repository renders nothing."""
+    html = await render_template(
+        "github_app_geo_project:module/audit/repository.html",
+        {"repository": "", "global_types": [], "branches": []},
+    )
+    assert html.strip() == ""
+
+
 def test_remove_dashboard_vuln_section() -> None:
     """The legacy vulnerability sections are removed in both known formats."""
     issue_check = module_utils.DashboardIssue(
@@ -3189,7 +3353,7 @@ async def test_process_fan_out_creates_trivy_action_when_apps_present() -> None:
 
 
 def test_get_transversal_dashboard_repository_filter() -> None:
-    """`?repository=` restricts the audit dashboard to a single repository."""
+    """`?repository=` shows the details of a single repository, the overview lists all of them."""
     status = _TransversalStatus(
         updated={
             "camptocamp/argocd-gs-gmf-apps": dt.datetime.now(dt.UTC),
@@ -3208,10 +3372,21 @@ def test_get_transversal_dashboard_repository_filter() -> None:
             ),
         },
     )
+
+    # The repository having no Trivy filesystem entry is displayed with all its checks when filtered
+    context = module.TransversalDashboardContext(
+        status=status, params={"repository": "camptocamp/argocd-gs-gmf-apps"}
+    )
+    output = Audit().get_transversal_dashboard(context)
+    assert output.renderer == "github_app_geo_project:module/audit/repository.html"
+    assert output.data["repository"] == "camptocamp/argocd-gs-gmf-apps"
+    assert [branch["name"] for branch in output.data["branches"]] == ["main"]
+    assert [type_entry["name"] for type_entry in output.data["branches"][0]["types"]] == ["Trivy images main"]
+
     context = module.TransversalDashboardContext(status=status, params={"repository": "camptocamp/other"})
     output = Audit().get_transversal_dashboard(context)
-    repositories = output.data["repositories"]
-    assert [repository["repository"] for repository in repositories] == ["camptocamp/other"]
+    assert output.data["repository"] == "camptocamp/other"
+    assert [branch["name"] for branch in output.data["branches"]] == ["1.2"]
 
     # Without filter, the repository having no Trivy filesystem entry is not displayed
     context_all = module.TransversalDashboardContext(status=status, params={})

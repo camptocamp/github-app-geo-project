@@ -1,7 +1,34 @@
-{% for title, lines in audit.items() %}
-<h2>{{ title }}</h2>
-{% for line in lines %}
-<p>{{ line | sanitizer | safe }}</p>
+{% if repository %}
+<h2>{{ repository }}</h2>
+<!---->
+{% for type_ in global_types %}
+<p>
+  <strong>{{ type_['name'] }}</strong>: {% if type_['summary'] %}{{ type_['summary'] }},{% endif %}
+  <!---->
+  {% if type_['status'] == 'error' %}<span class="text-danger">[Error]</span>{% endif %}
+  <!---->
+  {% if type_['logs_url'] %}<a href="{{ type_['logs_url'] }}">Logs</a>{% endif %}{% if type_['output_url'] %},
+  <a href="{{ type_['output_url'] }}">Output</a>{% endif %}{% if type_['pull_request_url'] %},
+  <a href="{{ type_['pull_request_url'] }}">Pull request</a>{% endif %}
+</p>
+<!-- type -->
 {% endfor %}
 <!---->
+{% for branch in branches %}
+<h3>{{ branch['name'] }}</h3>
+{% for type_ in branch['types'] %}
+<p>
+  <strong>{{ type_['name'] }}</strong>: {% if type_['summary'] %}{{ type_['summary'] }},{% endif %}
+  <!---->
+  {% if type_['status'] == 'error' %}<span class="text-danger">[Error]</span>{% endif %}
+  <!---->
+  {% if type_['logs_url'] %}<a href="{{ type_['logs_url'] }}">Logs</a>{% endif %}{% if type_['output_url'] %},
+  <a href="{{ type_['output_url'] }}">Output</a>{% endif %}{% if type_['pull_request_url'] %},
+  <a href="{{ type_['pull_request_url'] }}">Pull request</a>{% endif %}
+</p>
+<!-- type -->
 {% endfor %}
+<!-- branch -->
+{% endfor %}
+<!-- repository -->
+{% endif %}

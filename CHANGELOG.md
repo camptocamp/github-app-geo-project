@@ -6,6 +6,10 @@
 
 - **Audit**: On the transversal dashboard (`/dashboard/audit`), the summary of the `Trivy filesystem check/fix <version>` entries is colored per severity instead of being entirely red: the critical vulnerabilities in red, the high ones in orange and the lower severities and the `N vulnerabilities fixed`/`N fixes pinned`/`N fixes skipped` mentions in the normal text color. A summary stored by an older run, that has no per-severity breakdown, is still displayed entirely in red until the next audit run.
 
+### Fixed
+
+- **Audit**: The dashboard filtered to a single repository (`/dashboard/audit?repository=<owner>/<repo>`) shows again the full details of every check (the global checks and, per branch, all the check types: Snyk, Dpkg, Trivy images, Trivy published images, Trivy dependencies, Renovate, Cleanup, …) with the `Logs`/`Output`/`Pull request` links. The simplification of the transversal dashboard to the Trivy filesystem summaries now only applies to the unfiltered overview page.
+
 ## 2026-12-04
 
 ### Added

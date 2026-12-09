@@ -203,6 +203,24 @@ class _DashboardRepository(TypedDict):
     branches: list[_DashboardBranch]
 
 
+class _DashboardTypeEntry(TypedDict):
+    """A full check type entry of the detailed repository view of the transversal dashboard."""
+
+    name: str
+    summary: str
+    status: str
+    logs_url: str | None
+    output_url: str | None
+    pull_request_url: str | None
+
+
+class _DashboardBranchTypes(TypedDict):
+    """A branch entry of the detailed repository view of the transversal dashboard."""
+
+    name: str
+    types: list[_DashboardTypeEntry]
+
+
 class _EventData(BaseModel):
     """The event data."""
 
@@ -2177,13 +2195,41 @@ class Audit(
     ) -> module.TransversalDashboardOutput:
         """Get the transversal dashboard content."""
         # The dashboard can be filtered to a single repository with `?repository=<owner>/<repo>`.
+        # When filtered, the page shows the full details of every check, as before the simplification.
         selected_repository = context.params.get("repository")
+        if selected_repository is not None:
+            data = context.status.repositories.get(selected_repository)
+            global_types: list[_DashboardTypeEntry] = []
+            branch_types: dict[str, list[_DashboardTypeEntry]] = {}
+            if data is not None:
+                for type_key, type_data in sorted(data.types.items()):
+                    entry = _DashboardTypeEntry(
+                        name=type_key,
+                        summary=type_data.summary,
+                        status=type_data.status,
+                        logs_url=type_data.logs_url,
+                        output_url=type_data.output_url,
+                        pull_request_url=type_data.pull_request_url,
+                    )
+                    if type_key == _OUTDATED or " " not in type_key:
+                        global_types.append(entry)
+                    else:
+                        branch_types.setdefault(type_key.rsplit(" ", 1)[-1], []).append(entry)
+            return module.TransversalDashboardOutput(
+                renderer="github_app_geo_project:module/audit/repository.html",
+                data={
+                    "repository": selected_repository if data is not None else "",
+                    "global_types": global_types,
+                    "branches": [
+                        _DashboardBranchTypes(name=branch_name, types=types)
+                        for branch_name, types in sorted(branch_types.items())
+                    ],
+                },
+            )
+
         repositories: list[_DashboardRepository] = []
         filesystem_key_prefix = f"{_TRIVY_FILESYSTEM_KEY} "
         for repository, data in context.status.repositories.items():
-            if selected_repository is not None and repository != selected_repository:
-                continue
-
             # The page is simplified to the Trivy filesystem check summaries, one entry per branch;
             # the other check types are still recorded in the transversal status but not displayed.
             branches: list[_DashboardBranch] = [

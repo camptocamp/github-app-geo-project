@@ -411,16 +411,21 @@ You can configure the audit module behavior through the `.github/ghci.yaml` file
 
 The vulnerability dashboard is displayed on the web UI at `/dashboard/audit` (the transversal dashboard).
 
-The page is simplified: for each repository it lists the branches with only the summary of the
-`Trivy filesystem check/fix <version>` check — for example
+The overview page is simplified: for each repository it lists the branches with only the summary of
+the `Trivy filesystem check/fix <version>` check — for example
 `5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 fixes skipped` —
-displayed in red. A branch without any finding shows its name only, and a failed scan is flagged with
-an `[Error]` marker. The other check entries (Snyk, Dpkg, Trivy images, Trivy published images,
+colored per severity. A branch without any finding shows its name only, and a failed scan is flagged
+with an `[Error]` marker. The other check entries (Snyk, Dpkg, Trivy images, Trivy published images,
 Renovate, Cleanup, …) are still recorded in the transversal status and reported in the job check runs,
-but they are no longer displayed on this page; a repository without any Trivy filesystem entry does
-not appear. The detailed reports remain accessible from the `Output` page linked in the pull request
-bodies and from the project page (`/project/<owner>/<repository>`, `Last outputs`). The dashboard can
-still be filtered to a single repository with `?repository=<owner>/<repo>`.
+but they are not displayed on the overview; a repository without any Trivy filesystem entry does not
+appear.
+
+The repository links navigate to the dashboard filtered to a single repository with
+`?repository=<owner>/<repo>`. This filtered page shows the full details: every check entry of the
+repository (the global checks and, per branch, all the check types) with its summary, its `[Error]`
+marker and the `Logs`/`Output`/`Pull request` links. The detailed reports are also accessible from the
+`Output` page linked in the pull request bodies and from the project page
+(`/project/<owner>/<repository>`, `Last outputs`).
 
 You can control which vulnerabilities appear on the output pages (main section versus collapsed low
 severity section); the dashboard summary counts every reported severity:
