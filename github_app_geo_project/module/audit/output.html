@@ -30,8 +30,7 @@
 
 {% if renderer_data %}
 <h2>{{ renderer_data['branch'] }}</h2>
-{% if not renderer_data['vulnerabilities'] and not renderer_data['ignored_vulnerabilities'] and not
-renderer_data['low_severity_vulnerabilities'] %}
+{% if not renderer_data['vulnerabilities'] and not renderer_data['ignored_vulnerabilities'] %}
 <p class="audit-no-vulnerability">No vulnerability found.</p>
 {% endif %}
 <!---->
@@ -100,28 +99,6 @@ renderer_data['low_severity_vulnerabilities'] %}
   {% endfor %}
 </ul>
 {% endfor %}
-<!---->
-{% endif %}
-<!---->
-{% if renderer_data['low_severity_vulnerabilities'] %}
-<details>
-  <summary>Vulnerabilities below the display threshold</summary>
-  {% for file_name, vulns in renderer_data['low_severity_vulnerabilities'].items() %}
-  <h4>{{ file_name }}</h4>
-  <ul>
-    {% for vuln in vulns %}
-    <li>
-      <span class="audit-severity-{{ vuln.severity }}">[{{ vuln.severity | upper }}]</span>
-      {{ vuln.package_name }}@{{ vuln.package_version }}:
-      <a href="{{ vuln.id_url or 'https://security.snyk.io/vuln/' + vuln.snyk_id }}">{{ vuln.snyk_id }}</a>
-      {% if vuln.fixed_in %}
-      <span class="audit-fixed-in">[Fixed in: {{ vuln.fixed_in | join(', ') }}]</span>
-      {% endif %}
-    </li>
-    {% endfor %}
-  </ul>
-  {% endfor %}
-</details>
 <!---->
 {% endif %}
 <!---->

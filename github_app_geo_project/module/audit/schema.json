@@ -53,7 +53,7 @@
             "dashboard-severity-threshold": {
               "type": "string",
               "title": "Dashboard severity threshold",
-              "description": "Minimum severity level to display on the Snyk output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)",
+              "description": "Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)",
               "default": "medium",
               "enum": ["low", "medium", "high", "critical"]
             },
@@ -343,7 +343,7 @@
                 "severity-threshold": {
                   "type": "string",
                   "title": "Severity threshold",
-                  "description": "Minimum severity level to display directly on the output pages, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)",
+                  "description": "Minimum severity level to scan and display on the container images output pages, the vulnerabilities below are neither scanned nor stored (low, medium, high, critical)",
                   "default": "critical",
                   "enum": ["low", "medium", "high", "critical"]
                 },
@@ -365,7 +365,7 @@
                 "collapsed-images": {
                   "type": "array",
                   "title": "Collapsed images",
-                  "description": "List of application/image pattern pairs whose vulnerabilities are displayed collapsed on the images output page, for the images that are not accessible from the outside. `application` is a regex matched on the application directory path, `image` is a regex matched on the image reference without its digest (`@sha256:...`); an omitted pattern matches everything",
+                  "description": "List of application/image pattern pairs marked collapsed with a discrete badge on the images summary output page, for the images that are not accessible from the outside; their vulnerabilities are still counted and listed on their detail page. `application` is a regex matched on the application directory path, `image` is a regex matched on the image reference without its digest (`@sha256:...`); an omitted pattern matches everything",
                   "default": [],
                   "items": {
                     "type": "object",
@@ -459,7 +459,7 @@
                 "dashboard-severity-threshold": {
                   "type": "string",
                   "title": "Dashboard severity threshold",
-                  "description": "Minimum severity level to display on the output page, the vulnerabilities below are reported in a collapsed section (low, medium, high, critical)",
+                  "description": "Minimum severity level to display on the output page, the vulnerabilities below are not displayed (low, medium, high, critical)",
                   "default": "critical",
                   "enum": ["low", "medium", "high", "critical"]
                 },

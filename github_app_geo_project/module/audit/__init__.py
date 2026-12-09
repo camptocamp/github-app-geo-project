@@ -5,6 +5,7 @@
 import asyncio
 import base64
 import datetime as dt
+import hashlib
 import html
 import json
 import logging
@@ -130,7 +131,6 @@ class _OutputRendererData(BaseModel):
     branch: str
     vulnerabilities: dict[str, list[_VulnerabilityStatus]]
     ignored_vulnerabilities: dict[str, list[_VulnerabilityStatus]]
-    low_severity_vulnerabilities: dict[str, list[_VulnerabilityStatus]]
     skipped_fixes: list[str] = []
     """The full messages of the fixes that were not applied, kept out of the pull request body."""
 
@@ -690,7 +690,6 @@ async def _process_snyk_dpkg(
 
             # Filter vulnerabilities by excluded files and thresholds
             filtered_vulns: dict[str, list[audit_utils.VulnerabilityData]] = {}
-            low_severity_vulns: dict[str, list[audit_utils.VulnerabilityData]] = {}
             for file_name, vulns in file_vulnerabilities.items():
                 if any(p.search(file_name) for p in excluded_patterns):
                     continue
@@ -698,8 +697,6 @@ async def _process_snyk_dpkg(
                     vuln_severity = audit_utils.SEVERITY_ORDER.get(vuln.severity, 0)
                     if vuln_severity >= min_dashboard_severity:
                         filtered_vulns.setdefault(file_name, []).append(vuln)
-                    else:
-                        low_severity_vulns.setdefault(file_name, []).append(vuln)
 
             vuln_data = {
                 file_name: [_vulnerability_status(vuln) for vuln in vulns]
@@ -712,15 +709,10 @@ async def _process_snyk_dpkg(
                 ]
                 for file_name, vulns in sorted(ignored_vulns.items())
             }
-            low_severity_data = {
-                file_name: [_vulnerability_status(vuln) for vuln in vulns]
-                for file_name, vulns in sorted(low_severity_vulns.items())
-            }
             output_renderer_data = _OutputRendererData(
                 branch=branch,
                 vulnerabilities=vuln_data,
                 ignored_vulnerabilities=ignored_data,
-                low_severity_vulnerabilities=low_severity_data,
             )
 
             # Create output for vulnerabilities, even when everything was fixed,
@@ -957,7 +949,6 @@ async def _process_trivy_filesystem(
         min_dashboard_severity = audit_utils.SEVERITY_ORDER.get(dashboard_threshold, 1)
 
         filtered_vulns: dict[str, list[audit_utils.VulnerabilityData]] = {}
-        low_severity_vulns: dict[str, list[audit_utils.VulnerabilityData]] = {}
         for file_name, vulns in audit_result.vulnerabilities.items():
             if any(p.search(file_name) for p in excluded_patterns):
                 continue
@@ -965,8 +956,6 @@ async def _process_trivy_filesystem(
                 vuln_severity = audit_utils.SEVERITY_ORDER.get(vuln.severity, 0)
                 if vuln_severity >= min_dashboard_severity:
                     filtered_vulns.setdefault(file_name, []).append(vuln)
-                else:
-                    low_severity_vulns.setdefault(file_name, []).append(vuln)
 
         def _fix_skipped(file_name: str, package_name: str) -> str:
             """Get the badge of the fix skipped for a package, the file-level skip as fallback."""
@@ -989,18 +978,10 @@ async def _process_trivy_filesystem(
             ]
             for file_name, vulns in sorted(ignored_vulns.items())
         }
-        low_severity_data = {
-            file_name: [
-                _vulnerability_status(vuln, fix_skipped=_fix_skipped(file_name, vuln.package_name))
-                for vuln in vulns
-            ]
-            for file_name, vulns in sorted(low_severity_vulns.items())
-        }
         output_renderer_data = _OutputRendererData(
             branch=branch,
             vulnerabilities=vuln_data,
             ignored_vulnerabilities=ignored_data,
-            low_severity_vulnerabilities=low_severity_data,
             skipped_fixes=[skipped_fix.message() for skipped_fix in audit_result.skipped_fixes],
         )
 
@@ -1053,6 +1034,73 @@ async def _process_trivy_filesystem(
     return short_message, success
 
 
+class _TrivySummaryImage(BaseModel):
+    """One image line of the Trivy images summary output."""
+
+    image: str
+    """The container image reference, empty when the chart rendering failed."""
+    output_name: str = ""
+    """Name of the detail output page, empty when the image has no vulnerability to display."""
+    critical_count: int = 0
+    """Number of vulnerabilities at or above the configured severity threshold."""
+    scan_error: str = ""
+    """The scan failure reason, empty when the image was scanned successfully."""
+    skip_reason: str = ""
+    """The reason the image was not scanned (unsupported registry), empty when it was scanned."""
+    via_sbom: bool = False
+    """True when the scan was performed on the downloaded SBOM attestation instead of the image."""
+    collapsed: bool = False
+    """True when the image is marked collapsed by the `collapsed-images` configuration."""
+
+
+class _TrivySummaryApplication(BaseModel):
+    """One ArgoCD application of the Trivy images summary output."""
+
+    application: str
+    """The application directory path, relative to the repository root."""
+    images: list[_TrivySummaryImage] = []
+    """The images referenced by the application."""
+
+
+class _TrivyImagesSummary(BaseModel):
+    """The renderer data of the `trivy-images-<branch>` summary output."""
+
+    branch: str
+    applications: list[_TrivySummaryApplication] = []
+    image_count: int = 0
+    """Number of distinct images scanned (an image used by several applications is counted once)."""
+    critical_total: int = 0
+    """Total number of reported vulnerabilities across the distinct scanned images."""
+    scan_errors: int = 0
+    """Number of images that could not be scanned."""
+
+
+class _TrivyImageDetail(BaseModel):
+    """The renderer data of one `trivy-images-<branch>--<image>` detail output."""
+
+    branch: str
+    summary_output_name: str
+    """Name of the summary output this detail page belongs to."""
+    image: str
+    """The container image reference."""
+    applications: list[str] = []
+    """The ArgoCD application directories that reference this image."""
+    critical_count: int = 0
+    """Number of vulnerabilities at or above the configured severity threshold."""
+    vulnerabilities: list[audit_utils.TrivyVulnerability] = []
+    """The reported vulnerabilities at or above the configured severity threshold."""
+    via_sbom: bool = False
+    """True when the scan was performed on the downloaded SBOM attestation instead of the image."""
+
+
+def _trivy_image_output_slug(image: str) -> str:
+    """Build the detail output name suffix identifying a container image reference."""
+    slug = re.sub(r"[^a-z0-9.]+", "-", image.lower()).strip("-.")
+    slug = slug[:80].strip("-.")
+    digest = hashlib.sha256(image.encode("utf-8")).hexdigest()[:8]
+    return f"{slug}-{digest}"
+
+
 async def _process_trivy(
     context: module.ProcessContext[configuration.AuditConfiguration, _EventData],
     issue_check: module_utils.DashboardIssue,
@@ -1061,10 +1109,12 @@ async def _process_trivy(
     """
     Scan the container images used by the ArgoCD applications with Trivy.
 
-    The image scan result is stored as an `Output` page (list of the images of each
-    application with their critical vulnerabilities and, collapsed, the ones below the
-    display threshold) and a `Trivy images <branch>` entry is added to the transversal
-    dashboard, linking the output and the job logs.
+    The result is split in one `Output` page per image that has vulnerabilities to display
+    (`trivy-images-<branch>--<image slug>`) and a summary `trivy-images-<branch>` page listing
+    the images of each application with their counts and links to the detail pages, so that no
+    single page grows with the product of the applications and their vulnerabilities. A
+    `Trivy images <branch>` entry is added to the transversal dashboard, linking the summary
+    output and the job logs.
     """
     assert context.module_event_data.version is not None
     branch: str = context.module_event_data.version
@@ -1105,24 +1155,114 @@ async def _process_trivy(
     fatal = report.scan_errors > 0 and report.scan_errors >= report.image_count
     success = not fatal
 
+    # One detail page per distinct image that has reported vulnerabilities, the applications
+    # referencing an image without vulnerability have nothing to display. An image shared by
+    # several applications is scanned once, any application's reference carries the result.
+    image_applications: dict[str, list[str]] = {}
+    image_results: dict[str, audit_utils.TrivyImage] = {}
+    for application in report.applications:
+        for image in application.images:
+            if image.image:
+                image_applications.setdefault(image.image, []).append(application.application)
+                image_results[image.image] = image
+
+    detail_names: set[str] = set()
+    detailed_images: set[str] = set()
+    for image_reference, applications in sorted(image_applications.items()):
+        scanned = image_results[image_reference]
+        if not scanned.vulnerabilities or scanned.scan_error or scanned.skip_reason:
+            continue
+        detail_name = f"{output_name}--{_trivy_image_output_slug(image_reference)}"
+        detail_names.add(detail_name)
+        detailed_images.add(image_reference)
+        await module_utils.add_output(
+            context,
+            f"Trivy images report {branch}: {image_reference}",
+            detail_name,
+            "github_app_geo_project:module/audit/image.html",
+            status=models.OutputStatus.SUCCESS,
+            renderer_data=_TrivyImageDetail(
+                branch=branch,
+                summary_output_name=output_name,
+                image=image_reference,
+                applications=sorted(applications),
+                critical_count=scanned.critical_count,
+                vulnerabilities=scanned.vulnerabilities,
+                via_sbom=scanned.via_sbom,
+            ),
+        )
+
+    # Remove the detail pages of the images that are not scanned anymore
+    stale_result = await context.session.execute(
+        sqlalchemy.select(models.Output).where(
+            models.Output.owner == context.github_project.owner,
+            models.Output.repository == context.github_project.repository,
+            models.Output.name.like(f"{output_name}--%"),
+        )
+    )
+    for stale in stale_result.scalars():
+        if stale.name not in detail_names:
+            _LOGGER.debug("Deleting the stale Trivy images detail output %s", stale.name)
+            await context.session.delete(stale)
+    await context.session.commit()
+
+    summary_data = _TrivyImagesSummary(
+        branch=branch,
+        applications=[
+            _TrivySummaryApplication(
+                application=application.application,
+                images=[
+                    _TrivySummaryImage(
+                        image=image.image,
+                        output_name=f"{output_name}--{_trivy_image_output_slug(image.image)}"
+                        if image.image in detailed_images
+                        else "",
+                        critical_count=image.critical_count,
+                        scan_error=image.scan_error,
+                        skip_reason=image.skip_reason,
+                        via_sbom=image.via_sbom,
+                        collapsed=image.collapsed,
+                    )
+                    for image in application.images
+                ],
+            )
+            for application in report.applications
+        ],
+        image_count=report.image_count,
+        critical_total=report.critical_total,
+        scan_errors=report.scan_errors,
+    )
     await module_utils.add_output(
         context,
         f"Trivy images report {branch}",
         output_name,
         "github_app_geo_project:module/audit/images.html",
         status=models.OutputStatus.ERROR if fatal else models.OutputStatus.SUCCESS,
-        renderer_data=report,
+        renderer_data=summary_data,
     )
 
     summary = f"{len(report.applications)} applications, {report.image_count} images, {report.critical_total} critical"
     if report.scan_errors:
         summary += f", {report.scan_errors} scan error(s)"
     short_message = [summary]
+    summary_parts = [
+        _TransversalStatusPart(text=f"{len(report.applications)} applications"),
+        _TransversalStatusPart(text=f"{report.image_count} images"),
+        _TransversalStatusPart(
+            text=f"{report.critical_total} critical",
+            severity="critical" if report.critical_total else "",
+        ),
+    ]
+    if report.scan_errors:
+        summary_parts.append(
+            _TransversalStatusPart(text=f"{report.scan_errors} scan error(s)", severity="high")
+        )
 
     issue_check.set_title(key, f"{key}: {summary} ([Logs]({logs_url}) | [Output]({output_url}))")
     intermediate_status.status.types[key] = _TransversalStatusTool(
         name=key,
         summary=summary,
+        summary_parts=summary_parts,
         status="success" if success else "error",
         logs_url=logs_url,
         output_url=output_url,
@@ -1199,11 +1339,23 @@ async def _process_trivy_published(
     if report.scan_errors:
         summary += f", {report.scan_errors} scan error(s)"
     short_message = [summary]
+    summary_parts = [
+        _TransversalStatusPart(text=f"{report.image_count} images ({report.tag_count} tags)"),
+        _TransversalStatusPart(
+            text=f"{report.critical_total} critical",
+            severity="critical" if report.critical_total else "",
+        ),
+    ]
+    if report.scan_errors:
+        summary_parts.append(
+            _TransversalStatusPart(text=f"{report.scan_errors} scan error(s)", severity="high")
+        )
 
     issue_check.set_title(key, f"{key}: {summary} ([Logs]({logs_url}) | [Output]({output_url}))")
     intermediate_status.status.types[key] = _TransversalStatusTool(
         name=key,
         summary=summary,
+        summary_parts=summary_parts,
         status="success" if success else "error",
         logs_url=logs_url,
         output_url=output_url,
@@ -1719,10 +1871,11 @@ class Audit(
             )
             for output in outputs_result.scalars():
                 for output_prefix in ("snyk-", "trivy-images-", "trivy-published-", "trivy-filesystem-"):
-                    if (
-                        output.name.startswith(output_prefix)
-                        and output.name[len(output_prefix) :] not in known_versions
-                    ):
+                    if not output.name.startswith(output_prefix):
+                        continue
+                    # The `trivy-images-<branch>--<image slug>` detail pages belong to their branch
+                    version = output.name[len(output_prefix) :].split("--", 1)[0]
+                    if version not in known_versions:
                         _LOGGER.debug("Deleting output %s", output.name)
                         await context.session.delete(output)
                         cleaned.append(f"output `{output.name}`")
@@ -2228,13 +2381,33 @@ class Audit(
             )
 
         repositories: list[_DashboardRepository] = []
-        filesystem_key_prefix = f"{_TRIVY_FILESYSTEM_KEY} "
+        key_prefixes = (
+            f"{_TRIVY_FILESYSTEM_KEY} ",
+            f"{_TRIVY_KEY} ",
+            f"{_TRIVY_PUBLISHED_KEY} ",
+        )
         for repository, data in context.status.repositories.items():
-            # The page is simplified to the Trivy filesystem check summaries, one entry per branch;
-            # the other check types are still recorded in the transversal status but not displayed.
+            # The page is simplified to the Trivy check summaries, one entry per branch; the
+            # other check types are still recorded in the transversal status but not displayed.
+            # The Trivy images checks are included so that the repositories of ArgoCD
+            # applications, without SECURITY.md, are visible in the dashboard.
+            entries = [
+                (type_key, type_data)
+                for type_key, type_data in sorted(data.types.items())
+                if type_key.startswith(key_prefixes)
+            ]
+            branch_counts: dict[str, int] = {}
+            for type_key, _type_data in entries:
+                branch_name = type_key.rsplit(" ", 1)[-1]
+                branch_counts[branch_name] = branch_counts.get(branch_name, 0) + 1
             branches: list[_DashboardBranch] = [
                 _DashboardBranch(
-                    name=type_key.rsplit(" ", 1)[-1],
+                    name=(
+                        type_key.rsplit(" ", 1)[-1]
+                        if branch_counts[type_key.rsplit(" ", 1)[-1]] == 1
+                        # The branch name alone is ambiguous with several check types on it
+                        else type_key
+                    ),
                     summary=type_data.summary,
                     summary_parts=[
                         _DashboardSummaryPart(
@@ -2245,8 +2418,7 @@ class Audit(
                     ],
                     status=type_data.status,
                 )
-                for type_key, type_data in data.types.items()
-                if type_key.startswith(filesystem_key_prefix)
+                for type_key, type_data in entries
             ]
             if not branches:
                 continue

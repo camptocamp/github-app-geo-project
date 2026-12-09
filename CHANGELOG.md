@@ -6,6 +6,12 @@
 
 - **Audit**: On the transversal dashboard (`/dashboard/audit`), the summary of the `Trivy filesystem check/fix <version>` entries is colored per severity instead of being entirely red: the critical vulnerabilities in red, the high ones in orange and the lower severities and the `N vulnerabilities fixed`/`N fixes pinned`/`N fixes skipped` mentions in the normal text color. A summary stored by an older run, that has no per-severity breakdown, is still displayed entirely in red until the next audit run.
 
+- **Audit**: The `trivy-images-<branch>` output page of the ArgoCD container images scan is split: it now renders a summary listing, per application, the images with their count of critical vulnerabilities, and every image with a reported vulnerability gets its own detail output page `trivy-images-<branch>--<image slug>` (linked from the summary, listing its full vulnerabilities and the applications that use it), so the no more pages that grow with the product of the applications and their vulnerabilities. The detail pages of the images that have no more vulnerability are removed at the end of each run.
+
+- **Audit**: The vulnerabilities below the display threshold are not stored anywhere anymore: the Trivy container images scans request from Trivy only the severities at or above `trivy.image.severity-threshold` (default `critical`), and the `snyk-<version>`, `trivy-filesystem-<version>`, `trivy-images-<branch>` and `trivy-published-<branch>` output pages drop their collapsed `Vulnerabilities below the display threshold` sections. The severity counts in the pull requests and in the dashboard summaries are unchanged.
+
+- **Audit**: The `/dashboard/audit` overview page now also lists the `Trivy images <branch>` and `Trivy published images <branch>` entries: the ArgoCD deployment repositories, that have no `SECURITY.md` and therefore no Trivy filesystem check, are visible in the dashboard (a branch carrying several Trivy checks is displayed with the full check name).
+
 ### Fixed
 
 - **Audit**: The dashboard filtered to a single repository (`/dashboard/audit?repository=<owner>/<repo>`) shows again the full details of every check (the global checks and, per branch, all the check types: Snyk, Dpkg, Trivy images, Trivy published images, Trivy dependencies, Renovate, Cleanup, …) with the `Logs`/`Output`/`Pull request` links. The simplification of the transversal dashboard to the Trivy filesystem summaries now only applies to the unfiltered overview page.
