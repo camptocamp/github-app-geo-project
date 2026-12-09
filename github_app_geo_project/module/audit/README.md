@@ -188,7 +188,9 @@ into a `.trivyignore.yaml` file (with `id`, `reason` and optionally `expire`).
 Every `trivy-filesystem (<version>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-filesystem-<version>` page, listing the remaining and the ignored
 vulnerabilities with their CVE links, and records a `Trivy filesystem check/fix <version>` entry in
-the transversal status: it is the only entry type displayed on the transversal dashboard page.
+the transversal status: it is the only entry type displayed on the transversal dashboard page, with its
+summary colored per severity (the critical vulnerabilities in red, the high ones in orange, the lower
+severities and the fixed/pinned/skipped counts in the normal color).
 A remaining vulnerability whose automatic fix was
 attempted but skipped is annotated on the page with the reason (for example a fixed release requiring
 a newer Python than the branch), and a collapsed `Skipped fixes` section lists all the skipped fixes of

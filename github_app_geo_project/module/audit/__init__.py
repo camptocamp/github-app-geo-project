@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import urllib.parse
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 import anyio
 import githubkit.exception
@@ -74,12 +74,28 @@ _PRIORITY_TRIVY_PUBLISHED = module.PRIORITY_CRON + 5
 _PRIORITY_TRIVY_FILESYSTEM = module.PRIORITY_CRON + 6
 """Priority of the audit `trivy-filesystem` jobs (serialized by `_TRIVY_LOCK`)."""
 
+_SUMMARY_CLASSES = {
+    "critical": "text-danger fw-bold",
+    "high": "text-warning fw-bold",
+}
+"""Bootstrap classes of the transversal dashboard summary parts, by vulnerability severity."""
+
+
+class _TransversalStatusPart(BaseModel):
+    """One part of a dashboard summary, colored by its severity."""
+
+    text: str
+    severity: str = ""
+    """The vulnerability severity of the part, empty for a neutral part."""
+
 
 class _TransversalStatusTool(BaseModel):
     """Status data for a single check type, stored in transversal status."""
 
     name: str = ""
     summary: str = ""
+    summary_parts: list[_TransversalStatusPart] = []
+    """The colored parts of the summary, empty when the summary has no per-severity breakdown."""
     status: str = ""
     logs_url: str | None = None
     output_url: str | None = None
@@ -161,6 +177,30 @@ class _IntermediateStatus(BaseModel):
     status: _TransversalStatusRepo
     known_types: list[str] | None = None
     """When set, the transversal status types that are not in this list are pruned."""
+
+
+class _DashboardSummaryPart(TypedDict):
+    """One part of a dashboard summary rendered with the color of its severity."""
+
+    text: str
+    css_class: str
+    """The Bootstrap classes colorizing the part, empty for a neutral part."""
+
+
+class _DashboardBranch(TypedDict):
+    """A branch entry of the transversal dashboard."""
+
+    name: str
+    summary: str
+    summary_parts: list[_DashboardSummaryPart]
+    status: str
+
+
+class _DashboardRepository(TypedDict):
+    """A repository entry of the transversal dashboard."""
+
+    repository: str
+    branches: list[_DashboardBranch]
 
 
 class _EventData(BaseModel):
@@ -975,12 +1015,17 @@ async def _process_trivy_filesystem(
         )
         success &= new_success
         transversal_message = ", ".join(audit_result.short_messages)
+        transversal_parts = [
+            _TransversalStatusPart(text=text, severity=severity)
+            for text, severity in audit_result.summary_parts
+        ]
         short_message.extend(audit_result.short_messages)
         short_message.extend(pr_messages)
 
     intermediate_status.status.types[key] = _TransversalStatusTool(
         name=key,
         summary=transversal_message,
+        summary_parts=transversal_parts,
         status="success" if success else "error",
         logs_url=logs_url,
         output_url=output_tool.output_url,
@@ -2133,7 +2178,7 @@ class Audit(
         """Get the transversal dashboard content."""
         # The dashboard can be filtered to a single repository with `?repository=<owner>/<repo>`.
         selected_repository = context.params.get("repository")
-        repositories = []
+        repositories: list[_DashboardRepository] = []
         filesystem_key_prefix = f"{_TRIVY_FILESYSTEM_KEY} "
         for repository, data in context.status.repositories.items():
             if selected_repository is not None and repository != selected_repository:
@@ -2141,12 +2186,19 @@ class Audit(
 
             # The page is simplified to the Trivy filesystem check summaries, one entry per branch;
             # the other check types are still recorded in the transversal status but not displayed.
-            branches = [
-                {
-                    "name": type_key.rsplit(" ", 1)[-1],
-                    "summary": type_data.summary,
-                    "status": type_data.status,
-                }
+            branches: list[_DashboardBranch] = [
+                _DashboardBranch(
+                    name=type_key.rsplit(" ", 1)[-1],
+                    summary=type_data.summary,
+                    summary_parts=[
+                        _DashboardSummaryPart(
+                            text=part.text,
+                            css_class=_SUMMARY_CLASSES.get(part.severity, ""),
+                        )
+                        for part in type_data.summary_parts
+                    ],
+                    status=type_data.status,
+                )
                 for type_key, type_data in data.types.items()
                 if type_key.startswith(filesystem_key_prefix)
             ]
@@ -2155,10 +2207,10 @@ class Audit(
             branches.sort(key=lambda branch: branch["name"])
 
             repositories.append(
-                {
-                    "repository": repository,
-                    "branches": branches,
-                },
+                _DashboardRepository(
+                    repository=repository,
+                    branches=branches,
+                ),
             )
         return module.TransversalDashboardOutput(
             renderer="github_app_geo_project:module/audit/dashboard.html",
