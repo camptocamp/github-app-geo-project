@@ -93,6 +93,15 @@ class _TransversalStatusPart(BaseModel):
     """The vulnerability severity of the part, `none` for a clean scan, empty for a neutral part."""
 
 
+class _TransversalStatusVulnerabilities(BaseModel):
+    """The vulnerability severity counts, split between the fixable ones and all of them."""
+
+    fixable: dict[str, int] = {}
+    """The number of vulnerabilities with a known fix, by severity."""
+    total: dict[str, int] = {}
+    """The number of all the reported vulnerabilities, by severity."""
+
+
 class _PublishedVersionSummary(BaseModel):
     """The published container images scan summary of a single version."""
 
@@ -111,6 +120,8 @@ class _TransversalStatusTool(BaseModel):
     summary: str = ""
     summary_parts: list[_TransversalStatusPart] = []
     """The colored parts of the summary, empty when the summary has no per-severity breakdown."""
+    vulnerabilities: _TransversalStatusVulnerabilities | None = None
+    """The fixable/total severity counts, only for the checks that report them in this structure."""
     status: str = ""
     logs_url: str | None = None
     output_url: str | None = None
@@ -205,6 +216,38 @@ class _DashboardSummaryPart(TypedDict):
     """The CSS classes colorizing the part, empty for a neutral part."""
 
 
+class _DashboardVulnerabilities(TypedDict):
+    """The fixable and total severity counts rendered as colored dashboard parts."""
+
+    fixable: list[_DashboardSummaryPart]
+    total: list[_DashboardSummaryPart]
+    """The parts of all the vulnerabilities, dimmed on the page."""
+
+
+def _dashboard_vulnerabilities(
+    vulnerabilities: _TransversalStatusVulnerabilities | None,
+) -> _DashboardVulnerabilities | None:
+    """Convert the stored severity counts into the colored parts of the dashboard summary."""
+    if vulnerabilities is None:
+        return None
+
+    def parts(counts: dict[str, int], muted: bool) -> list[_DashboardSummaryPart]:
+        result: list[_DashboardSummaryPart] = []
+        for severity, number in audit_utils.sorted_severity_counts(counts):
+            if not number:
+                continue
+            css_class = _SUMMARY_CLASSES.get(severity, "")
+            if muted:
+                css_class = f"{css_class} audit-muted".strip()
+            result.append(_DashboardSummaryPart(text=f"{number} {severity}", css_class=css_class))
+        return result
+
+    return _DashboardVulnerabilities(
+        fixable=parts(vulnerabilities.fixable, muted=False),
+        total=parts(vulnerabilities.total, muted=True),
+    )
+
+
 class _DashboardBranchRow(TypedDict):
     """One check-type line of a branch of the transversal dashboard."""
 
@@ -213,6 +256,8 @@ class _DashboardBranchRow(TypedDict):
     summary: str
     """The plain summary, displayed in red when the line has no severity-colored parts."""
     summary_parts: list[_DashboardSummaryPart]
+    vulnerabilities: _DashboardVulnerabilities | None
+    """The fixable/total severity counts, `None` for the checks that do not report them."""
     status: str
 
 
@@ -238,6 +283,8 @@ class _DashboardTypeEntry(TypedDict):
     summary: str
     summary_parts: list[_DashboardSummaryPart]
     """The severity-colored parts of the summary, empty when the summary has no breakdown."""
+    vulnerabilities: _DashboardVulnerabilities | None
+    """The fixable/total severity counts, `None` for the checks that do not report them."""
     status: str
     logs_url: str | None
     output_url: str | None
@@ -1048,6 +1095,14 @@ async def _process_trivy_filesystem(
             _TransversalStatusPart(text=text, severity=severity)
             for text, severity in audit_result.summary_parts
         ]
+        transversal_vulnerabilities: _TransversalStatusVulnerabilities | None = (
+            _TransversalStatusVulnerabilities(
+                fixable=audit_result.fixable_vulnerability_counts,
+                total=audit_result.vulnerability_counts,
+            )
+            if audit_result.vulnerability_counts
+            else None
+        )
         short_message.extend(audit_result.short_messages)
         short_message.extend(pr_messages)
 
@@ -1055,6 +1110,7 @@ async def _process_trivy_filesystem(
         name=key,
         summary=transversal_message,
         summary_parts=transversal_parts,
+        vulnerabilities=transversal_vulnerabilities,
         status="success" if success else "error",
         logs_url=logs_url,
         output_url=output_tool.output_url,
@@ -2468,6 +2524,7 @@ class Audit(
                             )
                             for part in type_data.summary_parts
                         ],
+                        vulnerabilities=_dashboard_vulnerabilities(type_data.vulnerabilities),
                         status=type_data.status,
                         logs_url=type_data.logs_url,
                         output_url=type_data.output_url,
@@ -2525,12 +2582,18 @@ class Audit(
             for type_key, type_data in entries["filesystem"]:
                 branch_name = type_key.rsplit(" ", 1)[-1]
                 rows = rows_by_branch.setdefault(branch_name, [])
-                if type_data.summary_parts or type_data.summary or type_data.status == "error":
+                if (
+                    type_data.vulnerabilities
+                    or type_data.summary_parts
+                    or type_data.summary
+                    or (type_data.status == "error")
+                ):
                     rows.append(
                         _DashboardBranchRow(
                             label="code",
                             summary=type_data.summary,
                             summary_parts=parts_of(type_data),
+                            vulnerabilities=_dashboard_vulnerabilities(type_data.vulnerabilities),
                             status=type_data.status,
                         )
                     )
@@ -2548,6 +2611,7 @@ class Audit(
                                     summary.severity_counts,
                                     summary.scan_errors,
                                 ),
+                                vulnerabilities=None,
                                 status="success",
                             )
                         )
@@ -2568,6 +2632,7 @@ class Audit(
                                         shared.scan_errors,
                                     ),
                                 ],
+                                vulnerabilities=None,
                                 status="success",
                             )
                         )
@@ -2578,6 +2643,7 @@ class Audit(
                             label="published images",
                             summary=type_data.summary,
                             summary_parts=parts_of(type_data),
+                            vulnerabilities=None,
                             status=type_data.status,
                         )
                     )
@@ -2590,6 +2656,7 @@ class Audit(
                             label="ArgoCD images",
                             summary=type_data.summary,
                             summary_parts=parts_of(type_data),
+                            vulnerabilities=None,
                             status=type_data.status,
                         )
                     )

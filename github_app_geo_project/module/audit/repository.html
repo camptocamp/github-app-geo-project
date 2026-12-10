@@ -17,13 +17,36 @@
   .audit-severity-none {
     color: #28a745;
   }
+  .audit-muted {
+    opacity: 50%;
+  }
 </style>
 <!---->
 <h2>{{ repository }}</h2>
 <!---->
 {% for type_ in global_types %}
 <p>
-  <strong>{{ type_['name'] }}</strong>: {% if type_['summary_parts'] %}
+  <strong>{{ type_['name'] }}</strong>: {% if type_['vulnerabilities'] %}vulnerabilities:
+  <!---->
+  {% if type_['vulnerabilities']['fixable'] %}fixable:
+  <!---->
+  {% for part in type_['vulnerabilities']['fixable'] %}
+  <!---->
+  <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+  <!---->
+  {% endfor %}
+  <!---->
+  ;{% endif %}
+  <!---->
+  all:
+  <!---->
+  {% for part in type_['vulnerabilities']['total'] %}
+  <!---->
+  <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+  <!---->
+  {% endfor %},
+  <!---->
+  {% elif type_['summary_parts'] %}
   <!---->
   {% for part in type_['summary_parts'] %}
   <!---->
@@ -46,7 +69,27 @@
 <h3>{{ branch['name'] }}</h3>
 {% for type_ in branch['types'] %}
 <p>
-  <strong>{{ type_['name'] }}</strong>: {% if type_['summary_parts'] %}
+  <strong>{{ type_['name'] }}</strong>: {% if type_['vulnerabilities'] %}vulnerabilities:
+  <!---->
+  {% if type_['vulnerabilities']['fixable'] %}fixable:
+  <!---->
+  {% for part in type_['vulnerabilities']['fixable'] %}
+  <!---->
+  <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+  <!---->
+  {% endfor %}
+  <!---->
+  ;{% endif %}
+  <!---->
+  all:
+  <!---->
+  {% for part in type_['vulnerabilities']['total'] %}
+  <!---->
+  <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+  <!---->
+  {% endfor %},
+  <!---->
+  {% elif type_['summary_parts'] %}
   <!---->
   {% for part in type_['summary_parts'] %}
   <!---->

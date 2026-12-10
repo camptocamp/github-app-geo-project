@@ -183,6 +183,26 @@ def sorted_severity_counts(counts: dict[str, int]) -> list[tuple[str, int]]:
     return sorted(counts.items(), key=lambda item: -SEVERITY_ORDER.get(item[0], 0))
 
 
+def format_vulnerability_counts(fixable: dict[str, int], total: dict[str, int]) -> str:
+    """
+    Build the dashboard summary of the severity counts.
+
+    The fixable vulnerabilities (Trivy knows a version that fixes them) are listed first, then
+    all the vulnerabilities; the `fixable` group is omitted when no vulnerability has a fix.
+    """
+
+    def group(counts: dict[str, int]) -> str:
+        return ", ".join(
+            f"{number} {severity}" for severity, number in sorted_severity_counts(counts) if number
+        )
+
+    fixable_group = group(fixable)
+    total_group = group(total)
+    if fixable_group:
+        return f"vulnerabilities: fixable: {fixable_group}; all: {total_group}"
+    return f"vulnerabilities: all: {total_group}"
+
+
 def get_severity_config(
     config: configuration.SnykConfiguration,
     local_config: configuration.SnykConfiguration,
@@ -3124,6 +3144,10 @@ class TrivyFilesystemResult(NamedTuple):
     """The file-grouped vulnerabilities addressed by floor pins added to the requirements files."""
     skipped_fixes: list[SkippedFix]
     """The structured reasons of the fixes that were not applied, logged and shown in the output."""
+    vulnerability_counts: dict[str, int]
+    """The number of reported vulnerabilities by severity, before the fixes of this run."""
+    fixable_vulnerability_counts: dict[str, int]
+    """The number of vulnerabilities with a known fix by severity, before the fixes of this run."""
 
 
 def parse_trivy_fs_report(stdout: str | None) -> list[DependencyVulnerability]:
@@ -4540,6 +4564,8 @@ async def trivy_filesystem(
             fixed_vulnerabilities={},
             pinned_vulnerabilities={},
             skipped_fixes=[],
+            vulnerability_counts={},
+            fixable_vulnerability_counts={},
         )
 
     # All the scanned severities (low and above, unknown included) are reported, the display
@@ -4548,14 +4574,16 @@ async def trivy_filesystem(
     vulnerabilities_before = dependency_file_vulnerabilities(reported)
 
     counts: dict[str, int] = {}
+    fixable_counts: dict[str, int] = {}
     for vulnerability in reported:
         counts[vulnerability.severity] = counts.get(vulnerability.severity, 0) + 1
+        if vulnerability.fixed_versions:
+            fixable_counts[vulnerability.severity] = fixable_counts.get(vulnerability.severity, 0) + 1
 
     fix_messages: list[str] = []
     skipped_fixes: list[SkippedFix] = []
     fix_logs: list[str] = []
     pinned_by_file: dict[str, list[PinnedVulnerability]] = {}
-    applied_fixes = 0
 
     plans: list[DependencyFixPlan] = []
     gradle_plans: list[DependencyFixPlan] = []
@@ -4645,29 +4673,14 @@ async def trivy_filesystem(
         else:
             vulnerabilities_after = dependency_file_vulnerabilities(after_vulnerabilities)
             fixed = fixed_dependency_vulnerabilities(vulnerabilities_before, vulnerabilities_after)
-            applied_fixes = sum(len(items) for items in fixed.values())
 
     short_messages: list[str] = []
     summary_parts: list[tuple[str, str]] = []
-
-    def append_message(message: str, severity: str = "") -> None:
-        """Add a message to the plain summary and to the severity-colored dashboard parts."""
-        short_messages.append(message)
-        summary_parts.append((message, severity))
-
-    for severity, number in sorted_severity_counts(counts):
-        if number:
-            append_message(f"{number} {severity} vulnerabilities", severity)
-    if not summary_parts:
-        append_message("no vulnerabilities", "none")
-    if applied_fixes:
-        fixed_word = "vulnerability" if applied_fixes == 1 else "vulnerabilities"
-        append_message(f"{applied_fixes} {fixed_word} fixed")
-    if pinned_by_file:
-        append_message(f"{sum(len(items) for items in pinned_by_file.values())} fixes pinned")
-    if skipped_fixes:
-        skipped_word = "fix" if len(skipped_fixes) == 1 else "fixes"
-        append_message(f"{len(skipped_fixes)} package {skipped_word} skipped")
+    if any(counts.values()):
+        short_messages.append(format_vulnerability_counts(fixable_counts, counts))
+    else:
+        short_messages.append("no vulnerabilities")
+        summary_parts.append(("no vulnerabilities", "none"))
 
     return TrivyFilesystemResult(
         messages=result,
@@ -4678,6 +4691,8 @@ async def trivy_filesystem(
         fixed_vulnerabilities=fixed,
         pinned_vulnerabilities=dict(sorted(pinned_by_file.items())),
         skipped_fixes=skipped_fixes,
+        vulnerability_counts=counts,
+        fixable_vulnerability_counts=fixable_counts,
     )
 
 

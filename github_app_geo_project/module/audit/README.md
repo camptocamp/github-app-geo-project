@@ -189,9 +189,12 @@ Every `trivy-filesystem (<version>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-filesystem-<version>` page, listing the remaining and the ignored
 vulnerabilities with their CVE links, and records a `Trivy filesystem check/fix <version>` entry in
 the transversal status: it is the only entry type displayed on the transversal dashboard page, with its
-summary colored per severity (the critical vulnerabilities in red, the high ones in orange, the lower
-severities and the fixed/pinned/skipped counts in the normal color), the severities in decreasing order,
-and `no vulnerabilities` in green when the scan is clean.
+summary split between the fixable vulnerabilities (those for which Trivy knows a fixed version) and all
+the reported ones — for example `vulnerabilities: fixable: 2 critical, 20 high; all: 5 critical, 24 high,
+14 medium` —, the counts colored per severity (the critical ones in red, the high ones in orange), the
+severities in decreasing order, the `all` group dimmed (50% opacity), the `fixable` group omitted when no
+vulnerability has a fix, and `no vulnerabilities` in green when the scan is clean. The fixed,
+pinned and skipped counts are not summarized anymore, they are in the job logs and on the output page.
 A remaining vulnerability whose automatic fix was
 attempted but skipped is annotated on the page with the reason (for example a fixed release requiring
 a newer Python than the branch), and a collapsed `Skipped fixes` section lists all the skipped fixes of
@@ -430,8 +433,10 @@ The overview page is simplified: for each repository it lists the branches, with
 check under every branch, all colored per severity:
 
 - `code`: the summary of the `Trivy filesystem check/fix <version>` entry — for example
-  `5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 package fix
-skipped` — listed in decreasing severity order;
+  `vulnerabilities: fixable: 2 critical, 20 high, 14 medium; all: 5 critical, 24 high, 14 medium` —
+  listing the vulnerabilities that have a known fix, then all the reported ones in a dimmed (50%
+  opacity) group, in decreasing severity order; the `fixable` group is omitted when no vulnerability
+  has a fix;
 - `published N images`: the published container images of that version, built from the per-version
   summary of the `Trivy published images <branch>` entry: the image count and, when any, the
   vulnerability counts by severity and the scan errors; the images reached only through floating
