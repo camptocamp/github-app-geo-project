@@ -343,7 +343,7 @@
                 "severity-threshold": {
                   "type": "string",
                   "title": "Severity threshold",
-                  "description": "Minimum severity level to scan and display on the container images output pages, the vulnerabilities below are neither scanned nor stored (low, medium, high, critical)",
+                  "description": "Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)",
                   "default": "critical",
                   "enum": ["low", "medium", "high", "critical"]
                 },

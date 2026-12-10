@@ -41,6 +41,12 @@
 <p>
   <span class="audit-severity-critical">[{{ renderer_data['critical_count'] }} critical]</span>
   <!---->
+  {% if renderer_data['below_threshold'] %}
+  <small class="audit-image-count"
+    >({{ renderer_data['below_threshold'] }} below the display threshold)</small
+  >
+  {% endif %}
+  <!---->
   {% if renderer_data['via_sbom'] %}
   <small class="audit-image-count">[via SBOM]</small>
   {% endif %}

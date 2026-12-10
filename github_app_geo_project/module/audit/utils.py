@@ -173,6 +173,16 @@ SEVERITY_ORDER: dict[str, int] = {
 }
 
 
+def sorted_severity_counts(counts: dict[str, int]) -> list[tuple[str, int]]:
+    """
+    Sort severity counts by decreasing severity (critical first).
+
+    The alphabetical order would put `low` between `high` and `medium`, and the dict insertion
+    order would depend on the order of the scanned files.
+    """
+    return sorted(counts.items(), key=lambda item: -SEVERITY_ORDER.get(item[0], 0))
+
+
 def get_severity_config(
     config: configuration.SnykConfiguration,
     local_config: configuration.SnykConfiguration,
@@ -562,6 +572,7 @@ async def snyk(
             fixable_files_npm,
             vulnerabilities_in_requirements,
             vulnerabilities_before_fix,
+            snyk_test_ok,
         ) = await _snyk_test(
             branch, config, local_config, result, env_no_debug, cwd, ignore_policy=ignore_policy
         )
@@ -693,6 +704,7 @@ async def snyk(
                 fixable_files_npm,
                 vulnerabilities_in_requirements,
                 file_vulnerabilities,
+                snyk_test_ok,
             ) = await _snyk_test(
                 branch, config, local_config, result, env_no_debug, cwd, ignore_policy=ignore_policy
             )
@@ -709,13 +721,18 @@ async def snyk(
             pinned = {}
 
         return_message = [
-            *[f"{number} {severity} vulnerabilities" for severity, number in high_vulnerabilities.items()],
+            *[
+                f"{number} {severity} vulnerabilities"
+                for severity, number in sorted_severity_counts(high_vulnerabilities)
+            ],
             *[
                 f"{number} {severity} vulnerabilities can be fixed"
-                for severity, number in fixable_vulnerabilities.items()
+                for severity, number in sorted_severity_counts(fixable_vulnerabilities)
             ],
             *([] if not fix_has_errors else ["Error while fixing the vulnerabilities"]),
         ]
+        if not return_message and snyk_test_ok:
+            return_message = ["no vulnerabilities"]
 
         return SnykAuditResult(
             messages=result,
@@ -1543,6 +1560,7 @@ async def _snyk_test(
     dict[str, set[str]],
     bool,
     dict[str, list[VulnerabilityData]],
+    bool,
 ]:
     # Test with human output
     if not ignore_policy:
@@ -1585,6 +1603,10 @@ async def _snyk_test(
     )
     if message is not None:
         result.append(message)
+    # `snyk test` exits with 1 when it finds vulnerabilities, its success is not informative;
+    # an empty JSON output is a failed scan, not a clean project: the caller must not report
+    # `no vulnerabilities` on top of it.
+    scan_ok = bool(test_json_str)
 
     if test_json_str:
         message = module_utils.HtmlMessage(utils.format_json_str(test_json_str[:10000]))
@@ -1697,6 +1719,7 @@ async def _snyk_test(
         fixable_files_npm,
         vulnerabilities_in_requirements,
         file_vulnerabilities,
+        scan_ok,
     )
 
 
@@ -2019,7 +2042,7 @@ async def snyk_test_ignored(
     """Run snyk test --json --ignore-policy and return file-grouped vulnerability data."""
     env_no_debug = {**env}
     result: list[module_utils.Message] = []
-    _, _, _, _, _, file_vulnerabilities = await _snyk_test(
+    _, _, _, _, _, file_vulnerabilities, _ = await _snyk_test(
         branch,
         config,
         local_config,
@@ -2057,6 +2080,10 @@ class TrivyImage(BaseModel):
     """The container image reference (``repository:tag`` or ``repository@sha256:...``)."""
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
+    below_threshold: str = ""
+    """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
+    below_threshold_count: int = 0
+    """Number of vulnerabilities below the configured severity threshold."""
     vulnerabilities: list[TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
     scan_error: str = ""
@@ -2087,6 +2114,8 @@ class TrivyReport(BaseModel):
     """Number of distinct images scanned (an image used by several applications is counted once)."""
     critical_total: int = 0
     """Total number of reported vulnerabilities across the distinct scanned images."""
+    below_threshold_total: int = 0
+    """Total number of vulnerabilities below the display threshold across the distinct scanned images."""
     scan_errors: int = 0
     """Number of images that could not be scanned."""
 
@@ -2104,6 +2133,10 @@ class TrivyPublishedImage(BaseModel):
     """The supported versions from which this image is published."""
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
+    below_threshold: str = ""
+    """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
+    below_threshold_count: int = 0
+    """Number of vulnerabilities below the configured severity threshold."""
     vulnerabilities: list[TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
     scan_error: str = ""
@@ -2123,30 +2156,14 @@ class TrivyPublishedReport(BaseModel):
     """Number of published tag references found in the publish configuration."""
     critical_total: int = 0
     """Total number of reported vulnerabilities across the distinct scanned digests."""
+    below_threshold_total: int = 0
+    """Total number of vulnerabilities below the display threshold across the distinct scanned digests."""
     scan_errors: int = 0
     """Number of images that could not be scanned or resolved."""
 
 
 _TRIVY_ALL_SEVERITIES = "LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN"
 """Trivy reports UNKNOWN severities only when they are part of the requested severity list."""
-
-_TRIVY_SEVERITY_NAMES: tuple[str, ...] = ("low", "medium", "high", "critical")
-"""The known Trivy severity names in increasing order, the keys of `SEVERITY_ORDER`."""
-
-
-def _scan_severities_argument(severity: str) -> str:
-    """
-    Build the `--severity=` value of an image scan for a display threshold.
-
-    Only the severities at or above the threshold are requested, vulnerabilities below the
-    threshold are not collected anymore. The `UNKNOWN` severity is requested only when the
-    threshold is the lowest one, where it sits together with the known severities.
-    """
-    min_severity = SEVERITY_ORDER.get(severity, SEVERITY_ORDER["critical"])
-    names = [name.upper() for name in _TRIVY_SEVERITY_NAMES if SEVERITY_ORDER[name] >= min_severity]
-    if min_severity <= SEVERITY_ORDER["low"]:
-        names.append("UNKNOWN")
-    return ",".join(names)
 
 
 def _trivy_image_vulnerability_sort_key(vulnerability: TrivyVulnerability) -> tuple[int, str, str]:
@@ -2465,8 +2482,9 @@ async def scan_image(
     """
     Scan a single container image with Trivy and return the reported vulnerabilities.
 
-    ``severity`` is the display threshold: only the vulnerabilities at or above it are
-    scanned and returned.
+    All the severities are scanned, ``severity`` is the display threshold: the vulnerabilities
+    at or above it are returned in full, the ones below are only counted (``below_threshold``)
+    so that a `[no vulnerability]` display is never the artifact of a filtered scan.
 
     When the image has a SBOM attestation signed by the GitHub organization owning its
     namespace, the (small) attestation is downloaded and scanned with ``trivy sbom``
@@ -2484,7 +2502,7 @@ async def scan_image(
 
     arguments = [
         "--format=json",
-        f"--severity={_scan_severities_argument(severity)}",
+        f"--severity={_TRIVY_ALL_SEVERITIES}",
         "--exit-code=0",
     ]
     if ignore_unfixed:
@@ -2531,16 +2549,22 @@ async def scan_image(
 
     if not success or stdout is None:
         return TrivyImage(image=image, scan_error=_trivy_failure_reason(image, message))
-    # Trivy already filters with the `--severity` argument, this second filter is a safety net
-    # against an unexpected severity reported by the database
+    # The `--severity` argument requests every severity so that the ones below the display
+    # threshold are counted and displayed, the full details are only kept at or above it.
     min_severity = SEVERITY_ORDER.get(severity, SEVERITY_ORDER["critical"])
-    vulnerabilities = [
-        vuln for vuln in _parse_trivy_report(stdout) if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity
-    ]
+    parsed = _parse_trivy_report(stdout)
+    vulnerabilities = [vuln for vuln in parsed if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity]
     vulnerabilities.sort(key=_trivy_image_vulnerability_sort_key)
+    below_counts: dict[str, int] = {}
+    for vuln in parsed:
+        if SEVERITY_ORDER.get(vuln.severity, 0) < min_severity:
+            below_counts[vuln.severity] = below_counts.get(vuln.severity, 0) + 1
+    below_threshold = ", ".join(f"{number} {name}" for name, number in sorted_severity_counts(below_counts))
     return TrivyImage(
         image=image,
         critical_count=len(vulnerabilities),
+        below_threshold=below_threshold,
+        below_threshold_count=sum(below_counts.values()),
         vulnerabilities=vulnerabilities,
         via_sbom=via_sbom,
     )
@@ -2700,6 +2724,7 @@ async def trivy_images(
         applications=applications_report,
         image_count=len(unique_images),
         critical_total=critical_total,
+        below_threshold_total=sum(result.below_threshold_count for result in scanned),
         scan_errors=scan_errors,
     )
     return report, messages
@@ -2947,6 +2972,8 @@ async def trivy_published_images(
                 tags=sorted(group["tags"]),
                 versions=sorted(group["versions"]),
                 critical_count=result.critical_count,
+                below_threshold=result.below_threshold,
+                below_threshold_count=result.below_threshold_count,
                 vulnerabilities=result.vulnerabilities,
                 scan_error=result.scan_error,
                 via_sbom=result.via_sbom,
@@ -2969,6 +2996,7 @@ async def trivy_published_images(
         image_count=len(images),
         tag_count=len(refs),
         critical_total=critical_total,
+        below_threshold_total=sum(result.below_threshold_count for result in scanned),
         scan_errors=scan_errors,
     )
     return report, messages
@@ -3065,7 +3093,12 @@ class TrivyFilesystemResult(NamedTuple):
     short_messages: list[str]
     """The dashboard's messages (with a resume of the vulnerabilities)."""
     summary_parts: list[tuple[str, str]]
-    """The summary messages paired with their severity, empty severity for the non-vulnerability messages."""
+    """
+    The summary messages paired with their severity.
+
+    The severity is `none` for the clean scan message, and empty for the non-vulnerability
+    messages.
+    """
     success: bool
     """Is on success (scan errors only, skipped fixes are reported but not errors)."""
     vulnerabilities: dict[str, list[VulnerabilityData]]
@@ -4607,11 +4640,11 @@ async def trivy_filesystem(
         short_messages.append(message)
         summary_parts.append((message, severity))
 
-    # Sorted by decreasing severity (critical first), not alphabetically, which would put
-    # `low` between `high` and `medium`
-    for severity, number in sorted(counts.items(), key=lambda item: -SEVERITY_ORDER.get(item[0], 0)):
+    for severity, number in sorted_severity_counts(counts):
         if number:
             append_message(f"{number} {severity} vulnerabilities", severity)
+    if not summary_parts:
+        append_message("no vulnerabilities", "none")
     if applied_fixes:
         fixed_word = "vulnerability" if applied_fixes == 1 else "vulnerabilities"
         append_message(f"{applied_fixes} {fixed_word} fixed")
