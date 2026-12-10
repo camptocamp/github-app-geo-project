@@ -16,6 +16,9 @@
   .audit-severity-none {
     color: #28a745;
   }
+  .audit-muted {
+    opacity: 50%;
+  }
 </style>
 <!---->
 {% for repo in repositories %}
@@ -32,7 +35,27 @@
     <ul>
       {% for row in branch['rows'] %}
       <li>
-        {{ row['label'] }}{% if row['summary_parts'] %}:
+        {{ row['label'] }}{% if row['vulnerabilities'] %}: vulnerabilities:
+        <!---->
+        {% if row['vulnerabilities']['fixable'] %}fixable:
+        <!---->
+        {% for part in row['vulnerabilities']['fixable'] %}
+        <!---->
+        <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+        <!---->
+        {% endfor %}
+        <!---->
+        ;{% endif %}
+        <!---->
+        all:
+        <!---->
+        {% for part in row['vulnerabilities']['total'] %}
+        <!---->
+        <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+        <!---->
+        {% endfor %}
+        <!---->
+        {% elif row['summary_parts'] %}:
         <!---->
         {% for part in row['summary_parts'] %}
         <!---->
