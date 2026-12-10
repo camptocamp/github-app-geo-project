@@ -93,6 +93,17 @@ class _TransversalStatusPart(BaseModel):
     """The vulnerability severity of the part, `none` for a clean scan, empty for a neutral part."""
 
 
+class _PublishedVersionSummary(BaseModel):
+    """The published container images scan summary of a single version."""
+
+    image_count: int = 0
+    """Number of distinct image digests published by this version."""
+    severity_counts: dict[str, int] = {}
+    """Number of vulnerabilities by lowercase severity across the images of this version."""
+    scan_errors: int = 0
+    """Number of images of this version that could not be scanned or resolved."""
+
+
 class _TransversalStatusTool(BaseModel):
     """Status data for a single check type, stored in transversal status."""
 
@@ -104,6 +115,10 @@ class _TransversalStatusTool(BaseModel):
     logs_url: str | None = None
     output_url: str | None = None
     pull_request_url: str | None = None
+    published_per_version: dict[str, _PublishedVersionSummary] = {}
+    """Per-version summary, only on the published container images scan entry."""
+    published_shared: _PublishedVersionSummary | None = None
+    """Summary of the images reached only through floating tags, published images entry only."""
 
 
 class _VulnerabilityStatus(BaseModel):
@@ -190,13 +205,23 @@ class _DashboardSummaryPart(TypedDict):
     """The CSS classes colorizing the part, empty for a neutral part."""
 
 
+class _DashboardBranchRow(TypedDict):
+    """One check-type line of a branch of the transversal dashboard."""
+
+    label: str
+    """The check displayed by the line: `code`, `published N images`, `floating tags`, `ArgoCD images`."""
+    summary: str
+    """The plain summary, displayed in red when the line has no severity-colored parts."""
+    summary_parts: list[_DashboardSummaryPart]
+    status: str
+
+
 class _DashboardBranch(TypedDict):
     """A branch entry of the transversal dashboard."""
 
     name: str
-    summary: str
-    summary_parts: list[_DashboardSummaryPart]
-    status: str
+    rows: list[_DashboardBranchRow]
+    """The check-type lines of the branch, empty when every check of the branch is clean."""
 
 
 class _DashboardRepository(TypedDict):
@@ -1291,6 +1316,53 @@ async def _process_trivy(
     return short_message, success
 
 
+def _published_per_version_summaries(
+    report: audit_utils.TrivyPublishedReport,
+) -> tuple[dict[str, _PublishedVersionSummary], _PublishedVersionSummary | None]:
+    """
+    Split the published images scan into a summary per version and the floating-only images.
+
+    An image published for several versions is counted in each of them; an image only reached
+    through floating tags (attributed to no version) is counted in the shared summary.
+    """
+    per_version: dict[str, _PublishedVersionSummary] = {}
+    shared = _PublishedVersionSummary()
+    for image in report.images:
+        targets = [per_version.setdefault(version, _PublishedVersionSummary()) for version in image.versions]
+        if not targets:
+            targets = [shared]
+        # Legacy scan results (and test fixtures) may carry only the threshold-filtered count.
+        counts = image.severity_counts or ({"critical": image.critical_count} if image.critical_count else {})
+        for target in targets:
+            target.image_count += 1
+            for severity, count in counts.items():
+                target.severity_counts[severity] = target.severity_counts.get(severity, 0) + count
+            if image.scan_error:
+                target.scan_errors += 1
+    return per_version, shared if shared.image_count else None
+
+
+def _published_severity_parts(
+    severity_counts: dict[str, int],
+    scan_errors: int,
+) -> list[_DashboardSummaryPart]:
+    """Build the severity-colored dashboard parts of a published images summary."""
+    parts = [
+        _DashboardSummaryPart(
+            text=f"{count} {severity}",
+            css_class=_SUMMARY_CLASSES.get(severity, ""),
+        )
+        for severity, count in audit_utils.sorted_severity_counts(
+            {severity: count for severity, count in severity_counts.items() if count}
+        )
+    ]
+    if scan_errors:
+        parts.append(
+            _DashboardSummaryPart(text=f"{scan_errors} scan error(s)", css_class="audit-severity-high")
+        )
+    return parts
+
+
 async def _process_trivy_published(
     context: module.ProcessContext[configuration.AuditConfiguration, _EventData],
     issue_check: module_utils.DashboardIssue,
@@ -1303,7 +1375,8 @@ async def _process_trivy_published(
     branch for all the supported versions, resolved to their manifest digest through the
     registry API and scanned once per digest; the tags sharing a digest are reported together.
     The result is stored as a ``trivy-published-<branch>`` output and a
-    ``Trivy published images <branch>`` entry is added to the transversal dashboard.
+    ``Trivy published images <branch>`` entry is added to the transversal dashboard, with a
+    per-version summary used by the dashboard to display one published-images line per version.
     """
     assert context.module_event_data.version is not None
     branch: str = context.module_event_data.version
@@ -1378,6 +1451,7 @@ async def _process_trivy_published(
         )
 
     issue_check.set_title(key, f"{key}: {summary} ([Logs]({logs_url}) | [Output]({output_url}))")
+    per_version, shared = _published_per_version_summaries(report)
     intermediate_status.status.types[key] = _TransversalStatusTool(
         name=key,
         summary=summary,
@@ -1385,6 +1459,8 @@ async def _process_trivy_published(
         status="success" if success else "error",
         logs_url=logs_url,
         output_url=output_url,
+        published_per_version=per_version,
+        published_shared=shared,
     )
 
     return short_message, success
@@ -2414,48 +2490,116 @@ class Audit(
             )
 
         repositories: list[_DashboardRepository] = []
-        key_prefixes = (
-            f"{_TRIVY_FILESYSTEM_KEY} ",
-            f"{_TRIVY_KEY} ",
-            f"{_TRIVY_PUBLISHED_KEY} ",
-        )
         for repository, data in context.status.repositories.items():
-            # The page is simplified to the Trivy check summaries, one entry per branch; the
+            # The page is simplified to the Trivy check summaries, grouped by branch with one
+            # line per check type (the code audit and the published images of the version); the
             # other check types are still recorded in the transversal status but not displayed.
             # The Trivy images checks are included so that the repositories of ArgoCD
             # applications, without SECURITY.md, are visible in the dashboard.
-            entries = [
-                (type_key, type_data)
-                for type_key, type_data in sorted(data.types.items())
-                if type_key.startswith(key_prefixes)
-            ]
-            branch_counts: dict[str, int] = {}
-            for type_key, _type_data in entries:
+            entries: dict[str, list[tuple[str, _TransversalStatusTool]]] = {
+                "filesystem": [],
+                "published": [],
+                "images": [],
+            }
+            for type_key, type_data in sorted(data.types.items()):
+                for kind, prefix in (
+                    ("filesystem", f"{_TRIVY_FILESYSTEM_KEY} "),
+                    ("published", f"{_TRIVY_PUBLISHED_KEY} "),
+                    ("images", f"{_TRIVY_KEY} "),
+                ):
+                    if type_key.startswith(prefix):
+                        entries[kind].append((type_key, type_data))
+                        break
+
+            def parts_of(type_data: _TransversalStatusTool) -> list[_DashboardSummaryPart]:
+                """Get the severity-colored parts of a stored transversal summary."""
+                return [
+                    _DashboardSummaryPart(
+                        text=part.text,
+                        css_class=_SUMMARY_CLASSES.get(part.severity, ""),
+                    )
+                    for part in type_data.summary_parts
+                ]
+
+            rows_by_branch: dict[str, list[_DashboardBranchRow]] = {}
+            for type_key, type_data in entries["filesystem"]:
                 branch_name = type_key.rsplit(" ", 1)[-1]
-                branch_counts[branch_name] = branch_counts.get(branch_name, 0) + 1
-            branches: list[_DashboardBranch] = [
-                _DashboardBranch(
-                    name=(
-                        type_key.rsplit(" ", 1)[-1]
-                        if branch_counts[type_key.rsplit(" ", 1)[-1]] == 1
-                        # The branch name alone is ambiguous with several check types on it
-                        else type_key
-                    ),
-                    summary=type_data.summary,
-                    summary_parts=[
-                        _DashboardSummaryPart(
-                            text=part.text,
-                            css_class=_SUMMARY_CLASSES.get(part.severity, ""),
+                rows = rows_by_branch.setdefault(branch_name, [])
+                if type_data.summary_parts or type_data.summary or type_data.status == "error":
+                    rows.append(
+                        _DashboardBranchRow(
+                            label="code",
+                            summary=type_data.summary,
+                            summary_parts=parts_of(type_data),
+                            status=type_data.status,
                         )
-                        for part in type_data.summary_parts
-                    ],
-                    status=type_data.status,
-                )
-                for type_key, type_data in entries
-            ]
-            if not branches:
+                    )
+            for type_key, type_data in entries["published"]:
+                branch_name = type_key.rsplit(" ", 1)[-1]
+                rows_by_branch.setdefault(branch_name, [])
+                if type_data.published_per_version or type_data.published_shared is not None:
+                    for version, summary in sorted(type_data.published_per_version.items()):
+                        plural = "" if summary.image_count == 1 else "s"
+                        rows_by_branch.setdefault(version, []).append(
+                            _DashboardBranchRow(
+                                label=f"published {summary.image_count} image{plural}",
+                                summary="",
+                                summary_parts=_published_severity_parts(
+                                    summary.severity_counts,
+                                    summary.scan_errors,
+                                ),
+                                status="success",
+                            )
+                        )
+                    if type_data.published_shared is not None:
+                        shared = type_data.published_shared
+                        shared_plural = "" if shared.image_count == 1 else "s"
+                        rows_by_branch.setdefault(branch_name, []).append(
+                            _DashboardBranchRow(
+                                label="floating tags",
+                                summary="",
+                                summary_parts=[
+                                    _DashboardSummaryPart(
+                                        text=f"{shared.image_count} image{shared_plural}",
+                                        css_class="",
+                                    ),
+                                    *_published_severity_parts(
+                                        shared.severity_counts,
+                                        shared.scan_errors,
+                                    ),
+                                ],
+                                status="success",
+                            )
+                        )
+                elif type_data.summary_parts or type_data.summary or type_data.status == "error":
+                    # Entries stored before the per-version summaries existed
+                    rows_by_branch[branch_name].append(
+                        _DashboardBranchRow(
+                            label="published images",
+                            summary=type_data.summary,
+                            summary_parts=parts_of(type_data),
+                            status=type_data.status,
+                        )
+                    )
+            for type_key, type_data in entries["images"]:
+                branch_name = type_key.rsplit(" ", 1)[-1]
+                rows = rows_by_branch.setdefault(branch_name, [])
+                if type_data.summary_parts or type_data.summary or type_data.status == "error":
+                    rows.append(
+                        _DashboardBranchRow(
+                            label="ArgoCD images",
+                            summary=type_data.summary,
+                            summary_parts=parts_of(type_data),
+                            status=type_data.status,
+                        )
+                    )
+
+            if not rows_by_branch:
                 continue
-            branches.sort(key=lambda branch: branch["name"])
+            branches: list[_DashboardBranch] = [
+                _DashboardBranch(name=branch_name, rows=rows)
+                for branch_name, rows in sorted(rows_by_branch.items())
+            ]
 
             repositories.append(
                 _DashboardRepository(

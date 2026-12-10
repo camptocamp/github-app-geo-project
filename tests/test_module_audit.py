@@ -39,6 +39,8 @@ from github_app_geo_project.module.audit import (
     _process_trivy,
     _process_trivy_filesystem,
     _process_trivy_published,
+    _published_per_version_summaries,
+    _PublishedVersionSummary,
     _remove_dashboard_vuln_section,
     _TransversalStatus,
     _TransversalStatusPart,
@@ -1735,29 +1737,45 @@ def test_get_transversal_dashboard_only_trivy_checks() -> None:
 
     repository = output.data["repositories"][0]
     assert repository["branches"] == [
-        {"name": "1.2", "summary": "", "summary_parts": [], "status": "error"},
+        {
+            "name": "1.2",
+            "rows": [{"label": "code", "summary": "", "summary_parts": [], "status": "error"}],
+        },
         {
             "name": "1.21",
-            "summary": "5 critical vulnerabilities, 24 high vulnerabilities, 1 package fix skipped",
-            "summary_parts": [
-                {"text": "5 critical vulnerabilities", "css_class": "audit-severity-critical"},
-                {"text": "24 high vulnerabilities", "css_class": "audit-severity-high"},
-                {"text": "1 package fix skipped", "css_class": ""},
+            "rows": [
+                {
+                    "label": "code",
+                    "summary": "5 critical vulnerabilities, 24 high vulnerabilities, 1 package fix skipped",
+                    "summary_parts": [
+                        {"text": "5 critical vulnerabilities", "css_class": "audit-severity-critical"},
+                        {"text": "24 high vulnerabilities", "css_class": "audit-severity-high"},
+                        {"text": "1 package fix skipped", "css_class": ""},
+                    ],
+                    "status": "success",
+                }
             ],
-            "status": "success",
         },
-        {"name": "main", "summary": "", "summary_parts": [], "status": "success"},
+        {"name": "main", "rows": []},
     ]
 
 
-def test_get_transversal_dashboard_branch_name_disambiguation() -> None:
-    """Several Trivy check types on the same branch are displayed with their check type."""
+def test_get_transversal_dashboard_branch_grouping() -> None:
+    """The checks are grouped per branch: code first, then the published images of the version."""
     context = module.TransversalDashboardContext(
         status=_TransversalStatus(
             updated={"owner/repo": dt.datetime.now(dt.UTC)},
             repositories={
                 "owner/repo": _TransversalStatusRepo(
                     types={
+                        "Trivy filesystem check/fix 1.0": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.0",
+                            summary="1 high vulnerability",
+                            summary_parts=[
+                                _TransversalStatusPart(text="1 high vulnerability", severity="high")
+                            ],
+                            status="success",
+                        ),
                         "Trivy filesystem check/fix main": _TransversalStatusTool(
                             name="Trivy filesystem check/fix main", status="success"
                         ),
@@ -1765,7 +1783,23 @@ def test_get_transversal_dashboard_branch_name_disambiguation() -> None:
                             name="Trivy images main", status="success"
                         ),
                         "Trivy published images main": _TransversalStatusTool(
-                            name="Trivy published images main", status="success"
+                            name="Trivy published images main",
+                            summary="3 images (5 tags), 1 critical",
+                            status="success",
+                            published_per_version={
+                                "1.0": _PublishedVersionSummary(
+                                    image_count=1,
+                                    severity_counts={"critical": 1},
+                                ),
+                                "main": _PublishedVersionSummary(
+                                    image_count=1,
+                                    severity_counts={"high": 2, "medium": 3},
+                                ),
+                            },
+                            published_shared=_PublishedVersionSummary(
+                                image_count=1,
+                                severity_counts={"low": 4},
+                            ),
                         ),
                     }
                 )
@@ -1777,10 +1811,96 @@ def test_get_transversal_dashboard_branch_name_disambiguation() -> None:
     output = Audit().get_transversal_dashboard(context)
 
     repository = output.data["repositories"][0]
-    assert [branch["name"] for branch in repository["branches"]] == [
-        "Trivy filesystem check/fix main",
-        "Trivy images main",
-        "Trivy published images main",
+    assert repository["branches"] == [
+        {
+            "name": "1.0",
+            "rows": [
+                {
+                    "label": "code",
+                    "summary": "1 high vulnerability",
+                    "summary_parts": [{"text": "1 high vulnerability", "css_class": "audit-severity-high"}],
+                    "status": "success",
+                },
+                {
+                    "label": "published 1 image",
+                    "summary": "",
+                    "summary_parts": [
+                        {"text": "1 critical", "css_class": "audit-severity-critical"},
+                    ],
+                    "status": "success",
+                },
+            ],
+        },
+        {
+            "name": "main",
+            "rows": [
+                {
+                    "label": "published 1 image",
+                    "summary": "",
+                    "summary_parts": [
+                        {"text": "2 high", "css_class": "audit-severity-high"},
+                        {"text": "3 medium", "css_class": "audit-severity-medium"},
+                    ],
+                    "status": "success",
+                },
+                {
+                    "label": "floating tags",
+                    "summary": "",
+                    "summary_parts": [
+                        {"text": "1 image", "css_class": ""},
+                        {"text": "4 low", "css_class": "audit-severity-low"},
+                    ],
+                    "status": "success",
+                },
+            ],
+        },
+    ]
+
+
+def test_get_transversal_dashboard_legacy_published_entry() -> None:
+    """A published entry stored before the per-version summaries keeps its aggregate line."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy published images main": _TransversalStatusTool(
+                            name="Trivy published images main",
+                            summary="40 images (44 tags), 0 critical, 4 scan error(s)",
+                            summary_parts=[
+                                _TransversalStatusPart(text="40 images (44 tags)"),
+                                _TransversalStatusPart(text="0 critical"),
+                                _TransversalStatusPart(text="4 scan error(s)", severity="high"),
+                            ],
+                            status="success",
+                        )
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+
+    repository = output.data["repositories"][0]
+    assert repository["branches"] == [
+        {
+            "name": "main",
+            "rows": [
+                {
+                    "label": "published images",
+                    "summary": "40 images (44 tags), 0 critical, 4 scan error(s)",
+                    "summary_parts": [
+                        {"text": "40 images (44 tags)", "css_class": ""},
+                        {"text": "0 critical", "css_class": ""},
+                        {"text": "4 scan error(s)", "css_class": "audit-severity-high"},
+                    ],
+                    "status": "success",
+                }
+            ],
+        }
     ]
 
 
@@ -2962,6 +3082,54 @@ async def test_dashboard_renders_trivy_filesystem_summary() -> None:
     # No other check entry and no link is displayed
     assert "Everything is clean" not in html
     assert "<a href" not in html.split("</h2>", 1)[1]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_renders_per_version_published_rows() -> None:
+    """The published images of a version are rendered on their own line under the branch."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy filesystem check/fix 1.0": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.0",
+                            summary_parts=[
+                                _TransversalStatusPart(
+                                    text="5 critical vulnerabilities",
+                                    severity="critical",
+                                )
+                            ],
+                            status="success",
+                        ),
+                        "Trivy published images main": _TransversalStatusTool(
+                            name="Trivy published images main",
+                            summary="2 images (3 tags), 1 critical",
+                            status="success",
+                            published_per_version={
+                                "1.0": _PublishedVersionSummary(
+                                    image_count=1,
+                                    severity_counts={"critical": 1, "medium": 3},
+                                )
+                            },
+                        ),
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+    html = await render_template(output.renderer, output.data, nonce="the-nonce")
+
+    assert "<strong>1.0</strong>" in html
+    assert "code:" in html
+    assert "published 1 image:" in html
+    assert '<span class="audit-severity-critical">5 critical vulnerabilities</span>' in html
+    assert '<span class="audit-severity-critical">1 critical</span>' in html
+    assert '<span class="audit-severity-medium">3 medium</span>' in html
 
 
 @pytest.mark.asyncio
@@ -5153,7 +5321,7 @@ async def test_process_trivy_filesystem_flow() -> None:
 
 
 def test_docker_image_refs_ghcr_floating_tags() -> None:
-    """Floating tags without a placeholder collapse to one reference shared by all versions."""
+    """Floating tags without a placeholder collapse to one reference attributed to no version."""
     docker_config = {
         "images": [{"name": "camptocamp/img", "tags": ["{version}", "latest"]}],
     }
@@ -5161,7 +5329,7 @@ def test_docker_image_refs_ghcr_floating_tags() -> None:
 
     assert refs[audit_utils._PublishedRef("ghcr.io", "camptocamp/img", "1.0")] == {"1.0"}
     assert refs[audit_utils._PublishedRef("ghcr.io", "camptocamp/img", "2.0")] == {"2.0"}
-    assert refs[audit_utils._PublishedRef("ghcr.io", "camptocamp/img", "latest")] == {"1.0", "2.0"}
+    assert refs[audit_utils._PublishedRef("ghcr.io", "camptocamp/img", "latest")] == set()
     assert len(refs) == 3
 
 
@@ -5241,7 +5409,8 @@ async def test_trivy_published_images_groups_tags_by_digest() -> None:
     assert report.tag_count == 4
     group = next(image for image in report.images if image.digest == "sha256:d1")
     assert group.tags == ["1.0", "latest"]
-    assert group.versions == ["1.0", "2.0"]
+    # The floating `latest` tag is not attributed to the other versions
+    assert group.versions == ["1.0"]
     assert group.critical_count == 1
     assert group.repository == "ghcr.io/camptocamp/img"
     group2 = next(image for image in report.images if image.digest == "sha256:d2")
@@ -5320,6 +5489,64 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
     entry = types["Trivy published images main"]
     assert entry.status == "success"
     assert entry.output_url == "https://example.com/output/camptocamp/c2cgeoportal/trivy-published-main"
+    assert entry.published_shared is None
+    assert sorted(entry.published_per_version) == ["1.0", "main"]
+    assert entry.published_per_version["1.0"].image_count == 1
+    # The legacy images without severity counts report their threshold count as critical
+    assert entry.published_per_version["1.0"].severity_counts == {"critical": 1}
+
+
+def test_published_per_version_summaries() -> None:
+    """The published scan splits per version, floating-only digests go to the shared summary."""
+    report = audit_utils.TrivyPublishedReport(
+        branch="main",
+        images=[
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="sha256:d1",
+                tags=["1.0", "latest"],
+                versions=["1.0"],
+                critical_count=1,
+                severity_counts={"critical": 1, "high": 2},
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="sha256:d2",
+                tags=["main"],
+                versions=["main"],
+                severity_counts={"medium": 3},
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="sha256:d3",
+                tags=["test"],
+                scan_error="The scan timed out",
+            ),
+        ],
+        image_count=3,
+        tag_count=4,
+    )
+
+    per_version, shared = _published_per_version_summaries(report)
+
+    assert sorted(per_version) == ["1.0", "main"]
+    assert per_version["1.0"].image_count == 1
+    assert per_version["1.0"].severity_counts == {"critical": 1, "high": 2}
+    assert per_version["1.0"].scan_errors == 0
+    assert per_version["main"].image_count == 1
+    assert per_version["main"].severity_counts == {"medium": 3}
+    assert shared is not None
+    assert shared.image_count == 1
+    assert shared.severity_counts == {}
+    assert shared.scan_errors == 1
+
+
+def test_published_per_version_summaries_empty() -> None:
+    """An empty report produces no per-version and no shared summary."""
+    per_version, shared = _published_per_version_summaries(audit_utils.TrivyPublishedReport(branch="main"))
+
+    assert per_version == {}
+    assert shared is None
 
 
 @pytest.mark.asyncio

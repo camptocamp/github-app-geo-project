@@ -25,20 +25,31 @@
 <ul>
   {% for branch in repo['branches'] %}
   <li>
-    <strong>{{ branch['name'] }}</strong>{% if branch['summary_parts'] %}:
+    <strong>{{ branch['name'] }}</strong>
     <!---->
-    {% for part in branch['summary_parts'] %}
+    {% if branch['rows'] %}
     <!---->
-    <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
-    <!---->
-    {% endfor %}
-    <!---->
-    {% elif branch['summary'] %}:
-    <span class="audit-severity-critical">{{ branch['summary'] }}</span>
-    <!---->
+    <ul>
+      {% for row in branch['rows'] %}
+      <li>
+        {{ row['label'] }}{% if row['summary_parts'] %}:
+        <!---->
+        {% for part in row['summary_parts'] %}
+        <!---->
+        <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+        <!---->
+        {% endfor %}
+        <!---->
+        {% elif row['summary'] %}:
+        <span class="audit-severity-critical">{{ row['summary'] }}</span>
+        <!---->
+        {% endif %}
+        <!---->
+        {% if row['status'] == 'error' %}<span class="text-danger">[Error]</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
     {% endif %}
-    <!---->
-    {% if branch['status'] == 'error' %}<span class="text-danger">[Error]</span>{% endif %}
   </li>
   {% endfor %}
 </ul>

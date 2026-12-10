@@ -2080,6 +2080,8 @@ class TrivyImage(BaseModel):
     """The container image reference (``repository:tag`` or ``repository@sha256:...``)."""
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
+    severity_counts: dict[str, int] = {}
+    """Number of vulnerabilities by lowercase severity, all severities whatever the display threshold."""
     below_threshold: str = ""
     """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
     below_threshold_count: int = 0
@@ -2130,9 +2132,11 @@ class TrivyPublishedImage(BaseModel):
     tags: list[str] = []
     """The published tags pointing to this digest (the floating tags are grouped here)."""
     versions: list[str] = []
-    """The supported versions from which this image is published."""
+    """The supported versions publishing this image through a ``{version}`` tag pattern."""
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
+    severity_counts: dict[str, int] = {}
+    """Number of vulnerabilities by lowercase severity, all severities whatever the display threshold."""
     below_threshold: str = ""
     """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
     below_threshold_count: int = 0
@@ -2555,14 +2559,17 @@ async def scan_image(
     parsed = _parse_trivy_report(stdout)
     vulnerabilities = [vuln for vuln in parsed if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity]
     vulnerabilities.sort(key=_trivy_image_vulnerability_sort_key)
+    severity_counts: dict[str, int] = {}
     below_counts: dict[str, int] = {}
     for vuln in parsed:
+        severity_counts[vuln.severity] = severity_counts.get(vuln.severity, 0) + 1
         if SEVERITY_ORDER.get(vuln.severity, 0) < min_severity:
             below_counts[vuln.severity] = below_counts.get(vuln.severity, 0) + 1
     below_threshold = ", ".join(f"{number} {name}" for name, number in sorted_severity_counts(below_counts))
     return TrivyImage(
         image=image,
         critical_count=len(vulnerabilities),
+        severity_counts=severity_counts,
         below_threshold=below_threshold,
         below_threshold_count=sum(below_counts.values()),
         vulnerabilities=vulnerabilities,
@@ -2766,9 +2773,11 @@ def _docker_image_refs(docker_config: dict[str, Any], versions: list[str]) -> di
 
     Each image ``tags`` pattern is formatted with ``version=<version>`` for every supported
     version; patterns without a placeholder (the floating ``latest``, ``main``, ``test``, ...)
-    collapse to a single reference shared by all the versions.
+    collapse to a single reference, attributed to no version: the floating tags of an image
+    repository are not published by a specific supported version.
 
-    Returns the references mapped to the versions that declare them.
+    Returns the references mapped to the versions that publish them through a ``{version}``
+    pattern.
     """
     refs: dict[_PublishedRef, set[str]] = {}
     repositories = docker_config.get("repository", tag_publish.configuration.DOCKER_REPOSITORY_DEFAULT)
@@ -2791,9 +2800,12 @@ def _docker_image_refs(docker_config: dict[str, Any], versions: list[str]) -> di
                 _LOGGER.warning("Unsupported registry host %s for image %s", host, name)
                 continue
             for tag_pattern in tags:
+                versioned = "{version}" in str(tag_pattern)
                 for version in versions:
                     tag = str(tag_pattern).format(version=version)
-                    refs.setdefault(_PublishedRef(host=host, path=name, tag=tag), set()).add(version)
+                    ref_versions = refs.setdefault(_PublishedRef(host=host, path=name, tag=tag), set())
+                    if versioned:
+                        ref_versions.add(version)
     return refs
 
 
@@ -2890,7 +2902,9 @@ async def trivy_published_images(
     The references are derived from the ``.github/publish.yaml`` configuration of the checked
     out branch, for all the supported versions. Every floating tag is resolved to its manifest
     digest through the registry v2 API; the tags sharing a digest are grouped and scanned once,
-    and the report lists the equivalent tags and versions of each scanned image.
+    and the report lists the equivalent tags of each scanned image, and the versions publishing
+    it through a ``{version}`` tag pattern (a digest only reachable through floating tags is
+    attributed to no version).
 
     Returns the report and the list of messages logged during the scan.
     """
@@ -2972,6 +2986,7 @@ async def trivy_published_images(
                 tags=sorted(group["tags"]),
                 versions=sorted(group["versions"]),
                 critical_count=result.critical_count,
+                severity_counts=result.severity_counts,
                 below_threshold=result.below_threshold,
                 below_threshold_count=result.below_threshold_count,
                 vulnerabilities=result.vulnerabilities,
