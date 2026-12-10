@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-10
+
+### Added
+
+- **Audit**: A check that found no vulnerability is now explicitly summarized as `no vulnerabilities` (displayed in green on the dashboard) instead of an empty summary: this applies to the `Trivy filesystem check/fix <version>` entries and to the `Snyk check/fix <version>` entries (the Snyk scan must also have succeeded, a failed scan is not reported as clean).
+
+### Changed
+
+- **Audit**: The Trivy container images scans (the ArgoCD applications images and the published images) now request all the severities from Trivy instead of only the ones at or above `trivy.image.severity-threshold` (default `critical`): the vulnerabilities below the threshold are counted and displayed (`1 high, 71 medium, 24 low below the display threshold` on the output pages, `T below the display threshold` in the dashboard summary) but their details are still not stored. An image without any vulnerability at or above the threshold is badged `[no critical]` instead of the misleading `[no vulnerability]` when lower severity findings remain.
+
+- **Audit**: The Snyk summary messages (`N <severity> vulnerabilities`, `N <severity> vulnerabilities can be fixed`) are now sorted by decreasing severity instead of the scan insertion order, consistently with the Trivy filesystem summary.
+
 ## 2026-12-09
 
 ### Changed

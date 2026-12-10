@@ -4,6 +4,7 @@
 
 import asyncio
 import base64
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -1160,6 +1161,7 @@ async def test_snyk_auto_fix(tmp_path: Path, local_config: dict, expect_fix: boo
         {},
         False,
         {"pyproject.toml": [_make_snyk_vulnerability()]},
+        True,
     )
 
     with (
@@ -1212,6 +1214,110 @@ async def test_snyk_auto_fix(tmp_path: Path, local_config: dict, expect_fix: boo
     assert result.pinned_vulnerabilities == {}
     assert result.vulnerabilities == test_result[5]
     assert result.success is True
+
+
+@contextlib.contextmanager
+def _mock_snyk_helpers(tmp_path: Path, test_result: tuple):
+    """Patch every side-effecting helper of `snyk` and return only the mocked `_snyk_test`."""
+    with (
+        patch.object(audit_utils, "_select_java_version", new=AsyncMock()),
+        patch.object(audit_utils, "_select_node_version", new=AsyncMock()),
+        patch.object(audit_utils, "_install_requirements_dependencies", new=AsyncMock()),
+        patch.object(audit_utils, "_install_pipenv_dependencies", new=AsyncMock()),
+        patch.object(audit_utils, "_install_poetry_dependencies", new=AsyncMock(return_value=[])),
+        patch.object(audit_utils, "_snyk_monitor", new=AsyncMock(return_value=True)),
+        patch.object(audit_utils, "snyk_cleanup_stale_projects", new=AsyncMock()),
+        patch.object(audit_utils, "_snyk_test", new=AsyncMock(return_value=test_result)),
+        patch.object(audit_utils, "_snyk_fix", new=AsyncMock(return_value=(True, None))),
+        patch.object(audit_utils, "_npm_audit_fix", new=AsyncMock(return_value=(None, True))),
+        patch.object(audit_utils, "_cleanup_poetry_envs", new=AsyncMock()),
+        patch.object(
+            audit_utils.module_utils,
+            "run_timeout",
+            new=AsyncMock(return_value=("", True, None)),
+        ),
+        patch(
+            "asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=_make_freeze_proc_mock()),
+        ),
+    ):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_snyk_summary_severity_order(tmp_path: Path) -> None:
+    """The Snyk dashboard messages are sorted by decreasing severity within each group."""
+    test_result = (
+        {"high": 2, "critical": 1, "low": 3},
+        {"medium": 4, "critical": 1, "low": 2, "high": 3},
+        {},
+        {},
+        False,
+        {},
+        True,
+    )
+    with _mock_snyk_helpers(tmp_path, test_result):
+        result = await audit_utils.snyk(
+            "1.0",
+            "owner",
+            "repository",
+            {},
+            {},
+            {},
+            {},
+            "https://example.com/logs/1",
+            {"HOME": str(tmp_path), "PATH": "/usr/bin"},
+            anyio.Path(str(tmp_path)),
+        )
+    assert result.short_messages == [
+        "1 critical vulnerabilities",
+        "2 high vulnerabilities",
+        "3 low vulnerabilities",
+        "1 critical vulnerabilities can be fixed",
+        "3 high vulnerabilities can be fixed",
+        "4 medium vulnerabilities can be fixed",
+        "2 low vulnerabilities can be fixed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_snyk_no_vulnerabilities_clean(tmp_path: Path) -> None:
+    """A successful scan without any vulnerability displays the explicit clean message."""
+    test_result = ({}, {}, {}, {}, False, {}, True)
+    with _mock_snyk_helpers(tmp_path, test_result):
+        result = await audit_utils.snyk(
+            "1.0",
+            "owner",
+            "repository",
+            {},
+            {},
+            {},
+            {},
+            "https://example.com/logs/1",
+            {"HOME": str(tmp_path), "PATH": "/usr/bin"},
+            anyio.Path(str(tmp_path)),
+        )
+    assert result.short_messages == ["no vulnerabilities"]
+
+
+@pytest.mark.asyncio
+async def test_snyk_failed_scan_is_not_clean(tmp_path: Path) -> None:
+    """A failed Snyk scan (empty JSON) must not report the project as clean."""
+    test_result = ({}, {}, {}, {}, False, {}, False)
+    with _mock_snyk_helpers(tmp_path, test_result):
+        result = await audit_utils.snyk(
+            "1.0",
+            "owner",
+            "repository",
+            {},
+            {},
+            {},
+            {},
+            "https://example.com/logs/1",
+            {"HOME": str(tmp_path), "PATH": "/usr/bin"},
+            anyio.Path(str(tmp_path)),
+        )
+    assert result.short_messages == []
 
 
 async def _aiter(items):
@@ -2859,6 +2965,36 @@ async def test_dashboard_renders_trivy_filesystem_summary() -> None:
 
 
 @pytest.mark.asyncio
+async def test_dashboard_renders_no_vulnerabilities_green() -> None:
+    """A `none`-severity part (clean scan) is rendered in green, not colored by severity."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
+                            name="Trivy filesystem check/fix 1.2",
+                            summary="no vulnerabilities",
+                            summary_parts=[
+                                _TransversalStatusPart(text="no vulnerabilities", severity="none")
+                            ],
+                            status="success",
+                        ),
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+    html = await render_template(output.renderer, output.data, nonce="the-nonce")
+
+    assert '<span class="audit-severity-none">no vulnerabilities</span>' in html
+
+
+@pytest.mark.asyncio
 async def test_dashboard_renders_summary_without_parts() -> None:
     """A stored summary without severity parts (legacy status) is rendered in red."""
     context = module.TransversalDashboardContext(
@@ -3553,6 +3689,10 @@ async def test_render_trivy_images_summary_template() -> None:
                     ),
                     _TrivySummaryImage(image="ghcr.io/camptocamp/clean:2.0"),
                     _TrivySummaryImage(
+                        image="ghcr.io/camptocamp/old:3.0",
+                        below_threshold="1 high, 71 medium, 24 low",
+                    ),
+                    _TrivySummaryImage(
                         image="ghcr.io/camptocamp/internal@sha256:abcd",
                         output_name="trivy-images-main--ghcr-io-internal-abcd5678",
                         critical_count=2,
@@ -3571,8 +3711,9 @@ async def test_render_trivy_images_summary_template() -> None:
                 ],
             ),
         ],
-        image_count=4,
+        image_count=5,
         critical_total=3,
+        below_threshold_total=96,
         scan_errors=0,
     )
     html = await render_template(
@@ -3580,7 +3721,7 @@ async def test_render_trivy_images_summary_template() -> None:
         {"renderer_data": summary.model_dump()},
         nonce="test-nonce",
     )
-    assert "4 distinct" in html
+    assert "5 distinct" in html
     assert "apps/int/demo/app" in html
     assert '<a href="trivy-images-main--ghcr-io-camptocamp-app-1-0-abcd1234">' in html
     assert "ghcr.io/camptocamp/app:1.0" in html
@@ -3592,6 +3733,11 @@ async def test_render_trivy_images_summary_template() -> None:
     assert "ghcr.io/camptocamp/clean:2.0" in html
     assert "clean-2-0" not in html
     assert "no vulnerability" in html
+    # The image with only below-threshold vulnerabilities is not reported as clean
+    assert "ghcr.io/camptocamp/old:3.0" in html
+    assert "[no critical]" in html
+    assert "1 high, 71 medium, 24 low below the display threshold" in html
+    assert re.search(r"96 below the display\s+threshold", html)
     assert "audit-scan-skipped" in html
     assert "is not supported" in html
     assert "chart rendering failed" in html
@@ -4442,6 +4588,34 @@ async def test_trivy_filesystem_scan_failure(tmp_path: Path) -> None:
     assert result.summary_parts == []
 
 
+@pytest.mark.asyncio
+async def test_trivy_filesystem_no_vulnerabilities(tmp_path: Path) -> None:
+    """A clean scan displays an explicit `no vulnerabilities` instead of an empty summary."""
+    with patch.object(audit_utils, "_trivy_fs_scan", new=AsyncMock(side_effect=[([], True)])):
+        result = await audit_utils.trivy_filesystem(
+            "1.0",
+            {},
+            {},
+            os.environ.copy(),
+            anyio.Path(str(tmp_path)),
+            "",
+        )
+    assert result.success
+    assert result.short_messages == ["no vulnerabilities"]
+    assert result.summary_parts == [("no vulnerabilities", "none")]
+
+
+def test_sorted_severity_counts() -> None:
+    """The severities are sorted by decreasing severity, not alphabetically."""
+    counts = {"critical": 8, "high": 25, "low": 27, "medium": 27}
+    assert [name for name, _number in audit_utils.sorted_severity_counts(counts)] == [
+        "critical",
+        "high",
+        "medium",
+        "low",
+    ]
+
+
 def _gradle_dependency_vulnerability(
     file: str = "gradle.lockfile",
     package: str = "junit:junit",
@@ -5198,11 +5372,21 @@ async def test_render_trivy_published_images_template() -> None:
                         severity="critical",
                     )
                 ],
-            )
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="docker.io/camptocamp/mapserver",
+                digest="sha256:36115bdbd260c22fea306aafcad59f4c44e24e666b4d5cff271688108ec9a96e",
+                tags=["7.6-gdal3.7"],
+                versions=["7.6-gdal3.7"],
+                critical_count=0,
+                below_threshold="1 high, 71 medium, 24 low",
+                below_threshold_count=96,
+            ),
         ],
-        image_count=1,
-        tag_count=2,
+        image_count=2,
+        tag_count=3,
         critical_total=1,
+        below_threshold_total=96,
         scan_errors=0,
     )
     rendered = await render_template(
@@ -5216,7 +5400,11 @@ async def test_render_trivy_published_images_template() -> None:
     assert "CVE-2026-0001" in rendered
     assert "libssl@3.0.1" in rendered
     assert "Fixed in: 3.0.2" in rendered
-    assert "below the display threshold" not in rendered
+    assert "below the display threshold" in rendered
+    # The below-threshold-only image is not reported as clean
+    assert "[no critical]" in rendered
+    assert "1 high, 71 medium, 24 low below the display threshold" in rendered
+    assert "96 below the display threshold" in rendered
 
 
 def test_sbom_identity_regexp() -> None:
@@ -5326,7 +5514,7 @@ async def test_scan_image_falls_back_to_the_image() -> None:
             "trivy",
             "image",
             "--format=json",
-            "--severity=CRITICAL",
+            "--severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN",
             "--exit-code=0",
             "--ignore-unfixed",
             "docker.io/library/postgres:17",
@@ -5339,7 +5527,8 @@ async def test_scan_image_falls_back_to_the_image() -> None:
 
 @pytest.mark.asyncio
 async def test_scan_image_keeps_only_vulnerabilities_at_or_above_threshold() -> None:
-    """Only the severities at or above the threshold are scanned, nothing is stored below it."""
+    """All severities are scanned, the full details are kept at or above the threshold and the
+    ones below are counted."""
     trivy_stdout = json.dumps(
         {
             "Results": [
@@ -5386,11 +5575,13 @@ async def test_scan_image_keeps_only_vulnerabilities_at_or_above_threshold() -> 
         "trivy",
         "image",
         "--format=json",
-        "--severity=CRITICAL",
+        "--severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN",
         "--exit-code=0",
         "docker.io/library/postgres:17",
     ]
     assert result.critical_count == 1
+    assert result.below_threshold == "1 high, 1 medium"
+    assert result.below_threshold_count == 2
     assert [vuln.cve for vuln in result.vulnerabilities] == ["CVE-2026-0001"]
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
@@ -5402,24 +5593,18 @@ async def test_scan_image_keeps_only_vulnerabilities_at_or_above_threshold() -> 
         "trivy",
         "image",
         "--format=json",
-        "--severity=MEDIUM,HIGH,CRITICAL",
+        "--severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN",
         "--exit-code=0",
         "docker.io/library/postgres:17",
     ]
     assert result.critical_count == 3
+    assert result.below_threshold == ""
+    assert result.below_threshold_count == 0
     assert [vuln.cve for vuln in result.vulnerabilities] == [
         "CVE-2026-0001",
         "CVE-2026-0002",
         "CVE-2026-0003",
     ]
-
-
-def test_scan_severities_argument() -> None:
-    """The scanned severities are the ones at or above the threshold, `UNKNOWN` only at `low`."""
-    assert audit_utils._scan_severities_argument("critical") == "CRITICAL"
-    assert audit_utils._scan_severities_argument("high") == "HIGH,CRITICAL"
-    assert audit_utils._scan_severities_argument("medium") == "MEDIUM,HIGH,CRITICAL"
-    assert audit_utils._scan_severities_argument("low") == "LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN"
 
 
 def test_image_registry_host() -> None:

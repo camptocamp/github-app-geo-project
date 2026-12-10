@@ -190,7 +190,8 @@ Every `trivy-filesystem (<version>)` job creates or updates the
 vulnerabilities with their CVE links, and records a `Trivy filesystem check/fix <version>` entry in
 the transversal status: it is the only entry type displayed on the transversal dashboard page, with its
 summary colored per severity (the critical vulnerabilities in red, the high ones in orange, the lower
-severities and the fixed/pinned/skipped counts in the normal color).
+severities and the fixed/pinned/skipped counts in the normal color), the severities in decreasing order,
+and `no vulnerabilities` in green when the scan is clean.
 A remaining vulnerability whose automatic fix was
 attempted but skipped is annotated on the page with the reason (for example a fixed release requiring
 a newer Python than the branch), and a collapsed `Skipped fixes` section lists all the skipped fixes of
@@ -223,8 +224,9 @@ works). The whole feature runs **inside the GHCI worker pods**:
   [helm/helm#11001](https://github.com/helm/helm/issues/11001) and
   [helm/helm#12921](https://github.com/helm/helm/issues/12921).
 - Every distinct image reference is scanned exactly once with
-  `trivy image --format=json --severity=<severities> <image>`, where `<severities>` are the severities
-  at or above `trivy.image.severity-threshold` (`CRITICAL` with the default threshold), with a semaphore
+  `trivy image --format=json --severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN <image>` (every severity is
+  scanned so that the vulnerabilities below the display threshold are counted, not silently dropped),
+  with a semaphore
   of 4 concurrent scans, a module-wide `_TRIVY_LOCK` so that two reports never overlap, and an inner
   `_TRIVY_IMAGE_LOCK` around the `trivy image` subprocesses: the BoltDB filesystem scan cache
   supports a single writer, and concurrent processes would fail with
@@ -245,8 +247,9 @@ works). The whole feature runs **inside the GHCI worker pods**:
 Every `trivy (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-images-<branch>` **summary** page, listing per application the
 container images it uses with, for each image, its count of vulnerabilities at or above
-`trivy.image.severity-threshold` (default `critical`); vulnerabilities below the threshold are not
-scanned and not stored. Each image with at least one reported vulnerability gets a link to a **detail**
+`trivy.image.severity-threshold` (default `critical`); vulnerabilities below the threshold are counted
+and displayed per image (`N high, M medium, ...`) but their details are not stored. Each image with at
+least one reported vulnerability gets a link to a **detail**
 page `/output/<owner>/<repository>/trivy-images-<branch>--<image slug>` — the image reference
 lower-cased, non-alphanumeric characters replaced by `-`, suffixed with a short hash of the reference
 for uniqueness — listing its full vulnerabilities (CVE, package, installed version, fixed version,
@@ -254,8 +257,8 @@ title) and the applications that use it. There is one detail page per distinct i
 number of applications referencing it, so the page size no longer grows with the product of the
 applications and their vulnerabilities. The detail pages of the images that have no more
 vulnerability are removed at the end of each run. The transversal status gets a
-`Trivy images <branch>` entry summarizing the scan (`N applications, M images, K critical`), displayed
-on the transversal dashboard overview.
+`Trivy images <branch>` entry summarizing the scan (`N applications, M images, K critical`, and, when
+any, `T below the display threshold`), displayed on the transversal dashboard overview.
 
 The images that are not accessible from the outside can be visually de-emphasized with
 `trivy.image.collapsed-images`, a list of `{application, image}` regex pairs: `application` is
@@ -301,10 +304,10 @@ on the default branch, when `audit.trivy.image.enabled` is set (default) and a
 Every `trivy-published (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-published-<branch>` page, listing per scanned image its
 repository, digest, the equivalent tags and the supported versions that publish it, and the reported
-vulnerabilities at or above `trivy.image.severity-threshold` (the ones below the threshold are not
-stored). The transversal status gets a `Trivy published images <branch>` entry summarizing
-the scan (`N images (M tags), K critical`), displayed on the transversal dashboard
-overview. The scan shares the
+vulnerabilities at or above `trivy.image.severity-threshold` (the ones below the threshold are counted
+and displayed but not stored). The transversal status gets a `Trivy published images <branch>` entry
+summarizing the scan (`N images (M tags), K critical`, and, when any, `T below the display threshold`),
+displayed on the transversal dashboard overview. The scan shares the
 `trivy.image` configuration (and its `severity-threshold` / `ignore-unfixed` options) with the ArgoCD
 container images scan; there is no separate configuration block.
 
@@ -443,5 +446,7 @@ You can control which vulnerabilities appear on the output pages; the dashboard 
 - `snyk.dashboard-severity-threshold` — minimum severity level displayed on the Snyk output page (default: `medium`), the vulnerabilities below are not displayed
 - `snyk.excluded-files` — list of regex patterns for file names to exclude from the Snyk output page
 - `trivy.filesystem.dashboard-severity-threshold` — same, for the Trivy dependencies output page (default: `critical`)
-- `trivy.image.severity-threshold` — same, for the Trivy container images and published images output pages (default: `critical`); it also drives the `--severity` argument of the image scans, the vulnerabilities below the threshold being neither scanned nor stored
+- `trivy.image.severity-threshold` — minimum severity level displayed with full details on the Trivy
+  container images and published images output pages (default: `critical`); all the severities are scanned,
+  the vulnerabilities below the threshold are counted and displayed but their details are not stored
 - `trivy.filesystem.excluded-files` — same, for the Trivy dependencies output page

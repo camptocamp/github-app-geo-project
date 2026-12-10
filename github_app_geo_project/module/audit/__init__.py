@@ -80,6 +80,7 @@ _SUMMARY_CLASSES = {
     "high": "audit-severity-high",
     "medium": "audit-severity-medium",
     "low": "audit-severity-low",
+    "none": "audit-severity-none",
 }
 """Severity CSS classes of the transversal dashboard summary parts, by vulnerability severity."""
 
@@ -89,7 +90,7 @@ class _TransversalStatusPart(BaseModel):
 
     text: str
     severity: str = ""
-    """The vulnerability severity of the part, empty for a neutral part."""
+    """The vulnerability severity of the part, `none` for a clean scan, empty for a neutral part."""
 
 
 class _TransversalStatusTool(BaseModel):
@@ -1047,6 +1048,8 @@ class _TrivySummaryImage(BaseModel):
     """Name of the detail output page, empty when the image has no vulnerability to display."""
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
+    below_threshold: str = ""
+    """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     skip_reason: str = ""
@@ -1075,6 +1078,8 @@ class _TrivyImagesSummary(BaseModel):
     """Number of distinct images scanned (an image used by several applications is counted once)."""
     critical_total: int = 0
     """Total number of reported vulnerabilities across the distinct scanned images."""
+    below_threshold_total: int = 0
+    """Total number of vulnerabilities below the display threshold across the distinct scanned images."""
     scan_errors: int = 0
     """Number of images that could not be scanned."""
 
@@ -1093,6 +1098,8 @@ class _TrivyImageDetail(BaseModel):
     """Number of vulnerabilities at or above the configured severity threshold."""
     vulnerabilities: list[audit_utils.TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
+    below_threshold: str = ""
+    """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
     via_sbom: bool = False
     """True when the scan was performed on the downloaded SBOM attestation instead of the image."""
 
@@ -1192,6 +1199,7 @@ async def _process_trivy(
                 applications=sorted(applications),
                 critical_count=scanned.critical_count,
                 vulnerabilities=scanned.vulnerabilities,
+                below_threshold=scanned.below_threshold,
                 via_sbom=scanned.via_sbom,
             ),
         )
@@ -1222,6 +1230,7 @@ async def _process_trivy(
                         if image.image in detailed_images
                         else "",
                         critical_count=image.critical_count,
+                        below_threshold=image.below_threshold,
                         scan_error=image.scan_error,
                         skip_reason=image.skip_reason,
                         via_sbom=image.via_sbom,
@@ -1234,6 +1243,7 @@ async def _process_trivy(
         ],
         image_count=report.image_count,
         critical_total=report.critical_total,
+        below_threshold_total=report.below_threshold_total,
         scan_errors=report.scan_errors,
     )
     await module_utils.add_output(
@@ -1246,6 +1256,8 @@ async def _process_trivy(
     )
 
     summary = f"{len(report.applications)} applications, {report.image_count} images, {report.critical_total} critical"
+    if report.below_threshold_total:
+        summary += f", {report.below_threshold_total} below the display threshold"
     if report.scan_errors:
         summary += f", {report.scan_errors} scan error(s)"
     short_message = [summary]
@@ -1257,6 +1269,10 @@ async def _process_trivy(
             severity="critical" if report.critical_total else "",
         ),
     ]
+    if report.below_threshold_total:
+        summary_parts.append(
+            _TransversalStatusPart(text=f"{report.below_threshold_total} below the display threshold")
+        )
     if report.scan_errors:
         summary_parts.append(
             _TransversalStatusPart(text=f"{report.scan_errors} scan error(s)", severity="high")
@@ -1340,6 +1356,8 @@ async def _process_trivy_published(
     )
 
     summary = f"{report.image_count} images ({report.tag_count} tags), {report.critical_total} critical"
+    if report.below_threshold_total:
+        summary += f", {report.below_threshold_total} below the display threshold"
     if report.scan_errors:
         summary += f", {report.scan_errors} scan error(s)"
     short_message = [summary]
@@ -1350,6 +1368,10 @@ async def _process_trivy_published(
             severity="critical" if report.critical_total else "",
         ),
     ]
+    if report.below_threshold_total:
+        summary_parts.append(
+            _TransversalStatusPart(text=f"{report.below_threshold_total} below the display threshold")
+        )
     if report.scan_errors:
         summary_parts.append(
             _TransversalStatusPart(text=f"{report.scan_errors} scan error(s)", severity="high")

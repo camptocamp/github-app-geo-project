@@ -37,8 +37,9 @@
 <h2>{{ renderer_data['branch'] }}</h2>
 <p class="audit-image-count">
   {{ renderer_data['image_count'] }} distinct images, {{ renderer_data['tag_count'] }} published tags, {{
-  renderer_data['critical_total'] }} critical vulnerabilities{% if renderer_data['scan_errors'] %}, {{
-  renderer_data['scan_errors'] }} scan error(s){% endif %}
+  renderer_data['critical_total'] }} critical vulnerabilities{% if renderer_data['below_threshold_total'] %},
+  {{ renderer_data['below_threshold_total'] }} below the display threshold{% endif %}{% if
+  renderer_data['scan_errors'] %}, {{ renderer_data['scan_errors'] }} scan error(s){% endif %}
 </p>
 <!---->
 {% if not renderer_data['images'] %}
@@ -66,6 +67,10 @@
   <span class="audit-scan-error">[{{ image['scan_error'] }}]</span>
   {% elif image['critical_count'] %}
   <span class="audit-severity-critical">[{{ image['critical_count'] }} critical]</span>
+  {% elif image['below_threshold'] %}
+  <span class="audit-no-vulnerability">[no critical]</span>
+  <!---->
+  <small class="audit-image-tags">({{ image['below_threshold'] }} below the display threshold)</small>
   {% else %}
   <span class="audit-no-vulnerability">[no vulnerability]</span>
   {% endif %}
