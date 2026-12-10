@@ -4,9 +4,13 @@
 
 ### Added
 
+- **Audit**: The `trivy-published` scan now stores a per-version summary (distinct image digests, vulnerability counts by severity and scan errors) in its transversal status entry, and the published images report attributes each digest to the versions that publish it through a `{version}` tag pattern instead of attributing the floating tags (`latest`, `main`, …) to every version.
+
 - **Audit**: A check that found no vulnerability is now explicitly summarized as `no vulnerabilities` (displayed in green on the dashboard) instead of an empty summary: this applies to the `Trivy filesystem check/fix <version>` entries and to the `Snyk check/fix <version>` entries (the Snyk scan must also have succeeded, a failed scan is not reported as clean).
 
 ### Changed
+
+- **Audit**: The `/dashboard/audit` overview now groups the checks by branch with one line per check instead of a flat list of check entries: under each branch, `code` (the Trivy filesystem audit of the branch), `published N images` (the images published for that version, with their severity breakdown, from the per-version summary of the published images scan), `floating tags` (the images reached only through floating tags) and `ArgoCD images`. A branch with several checks no longer needs to display its full check name; a published entry stored without per-version summary keeps its aggregate line until the next scan.
 
 - **Audit**: The Trivy container images scans (the ArgoCD applications images and the published images) now request all the severities from Trivy instead of only the ones at or above `trivy.image.severity-threshold` (default `critical`): the vulnerabilities below the threshold are counted and displayed (`1 high, 71 medium, 24 low below the display threshold` on the output pages, `T below the display threshold` in the dashboard summary) but their details are still not stored. An image without any vulnerability at or above the threshold is badged `[no critical]` instead of the misleading `[no vulnerability]` when lower severity findings remain.
 

@@ -295,7 +295,9 @@ on the default branch, when `audit.trivy.image.enabled` is set (default) and a
   from the GitHub App installation token for `ghcr.io`. Because the published tags are floating
   (`latest`, `main`, `test`, `<version>`, ...), several tags can point to the **same digest**: they
   are grouped, and each distinct digest is scanned **once**. A tag that is not published (404) is
-  skipped, it is not an error.
+  skipped, it is not an error. Each digest is attributed to the versions that publish it through a
+  `{version}` tag pattern; a digest reached only through floating tags is attributed to **no
+  version**.
 - Each distinct digest is scanned with `trivy image --format=json <host>/<name>@<digest>`, sharing
   the `_TRIVY_LOCK` and the Trivy database cache with the other Trivy jobs. A temporary
   `DOCKER_CONFIG` file is written with the registry credentials so that Trivy can pull the private
@@ -307,7 +309,10 @@ repository, digest, the equivalent tags and the supported versions that publish 
 vulnerabilities at or above `trivy.image.severity-threshold` (the ones below the threshold are counted
 and displayed but not stored). The transversal status gets a `Trivy published images <branch>` entry
 summarizing the scan (`N images (M tags), K critical`, and, when any, `T below the display threshold`),
-displayed on the transversal dashboard overview. The scan shares the
+with an additional **per-version summary**: the number of distinct image digests, the vulnerability
+counts by severity and the scan errors of every version publishing images through a `{version}` tag
+pattern, and the same for the images reached only through floating tags. The dashboard renders this
+per-version data as one `published N images` line per version. The scan shares the
 `trivy.image` configuration (and its `severity-threshold` / `ignore-unfixed` options) with the ArgoCD
 container images scan; there is no separate configuration block.
 
@@ -421,17 +426,25 @@ You can configure the audit module behavior through the `.github/ghci.yaml` file
 
 The vulnerability dashboard is displayed on the web UI at `/dashboard/audit` (the transversal dashboard).
 
-The overview page is simplified: for each repository it lists the branches with the summary of the
-`Trivy filesystem check/fix <version>` — for example
-`5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 package fix skipped` —
-listed in decreasing severity order and colored per severity, and of the
-`Trivy images <branch>` / `Trivy published images <branch>` checks, colored per severity.
-ArgoCD deployment repositories that have no `SECURITY.md` (and therefore no Trivy filesystem check)
-appear with their images checks. A branch without any finding shows its name only, a failed scan is
-flagged with an `[Error]` marker, and a branch with several Trivy checks on the same name is displayed
-with the full check name to disambiguate. The other check entries (Snyk, Dpkg, Renovate, Cleanup, …)
-are still recorded in the transversal status and reported in the job check runs, but they are not
-displayed on the overview; a repository without any Trivy entry does not appear.
+The overview page is simplified: for each repository it lists the branches, with one line per Trivy
+check under every branch, all colored per severity:
+
+- `code`: the summary of the `Trivy filesystem check/fix <version>` entry — for example
+  `5 critical vulnerabilities, 24 high vulnerabilities, 14 medium vulnerabilities, 1 package fix
+skipped` — listed in decreasing severity order;
+- `published N images`: the published container images of that version, built from the per-version
+  summary of the `Trivy published images <branch>` entry: the image count and, when any, the
+  vulnerability counts by severity and the scan errors; the images reached only through floating
+  tags are grouped on a `floating tags` line of the scanned branch;
+- `ArgoCD images`: the `Trivy images <branch>` entry, so that the ArgoCD deployment repositories
+  that have no `SECURITY.md` (and therefore no Trivy filesystem check) appear in the dashboard.
+
+A branch without any finding shows its name only, a failed scan is flagged with an `[Error]` marker
+on its line, and a published entry stored before the per-version summaries existed keeps a single
+`published images` line with its aggregate summary until the next scan. The other check entries
+(Snyk, Dpkg, Renovate, Cleanup, …) are still recorded in the transversal status and reported in the
+job check runs, but they are not displayed on the overview; a repository without any Trivy entry
+does not appear.
 
 The repository links navigate to the dashboard filtered to a single repository with
 `?repository=<owner>/<repo>`. This filtered page shows the full details: every check entry of the
