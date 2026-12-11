@@ -762,7 +762,7 @@ async def _process_snyk_dpkg(
                 snyk_config,
                 local_snyk_config,
                 "dashboard-severity-threshold",
-                configuration.DASHBOARD_SEVERITY_THRESHOLD_DEFAULT,
+                configuration.SNYK_DASHBOARD_SEVERITY_THRESHOLD_DEFAULT,
             )
             min_dashboard_severity = audit_utils.SEVERITY_ORDER.get(dashboard_threshold, 1)
 
@@ -1021,7 +1021,7 @@ async def _process_trivy_filesystem(
             "dashboard-severity-threshold",
             filesystem_config.get(
                 "dashboard-severity-threshold",
-                configuration.DASHBOARD_SEVERITY_THRESHOLD0_DEFAULT,
+                configuration.TRIVY_FILESYSTEM_DASHBOARD_SEVERITY_THRESHOLD_DEFAULT,
             ),
         )
         min_dashboard_severity = audit_utils.SEVERITY_ORDER.get(dashboard_threshold, 1)

@@ -107,56 +107,8 @@ class CollapsedImage(TypedDict, total=False):
 
 
 
-DASHBOARD_SEVERITY_THRESHOLD0_DEFAULT = 'critical'
-r""" Default value of the field path 'Trivy filesystem configuration dashboard-severity-threshold' """
-
-
-
-DASHBOARD_SEVERITY_THRESHOLD_DEFAULT = 'medium'
-r""" Default value of the field path 'Snyk configuration dashboard-severity-threshold' """
-
-
-
 DPKG_SOURCES_DEFAULT = {'ubuntu_22_04': [{'url': 'http://archive.ubuntu.com/ubuntu', 'distribution': 'jammy', 'components': ['main', 'restricted', 'universe', 'multiverse']}, {'url': 'http://security.ubuntu.com/ubuntu', 'distribution': 'jammy-security', 'components': ['main', 'restricted', 'universe', 'multiverse']}, {'url': 'http://security.ubuntu.com/ubuntu', 'distribution': 'jammy-updates', 'components': ['main', 'restricted', 'universe', 'multiverse']}], 'ubuntu_24_04': [{'url': 'http://archive.ubuntu.com/ubuntu', 'distribution': 'noble', 'components': ['main', 'restricted', 'universe', 'multiverse']}, {'url': 'http://security.ubuntu.com/ubuntu', 'distribution': 'noble-security', 'components': ['main', 'restricted', 'universe', 'multiverse']}, {'url': 'http://security.ubuntu.com/ubuntu', 'distribution': 'noble-updates', 'components': ['main', 'restricted', 'universe', 'multiverse']}], 'debian_11': [{'url': 'http://deb.debian.org/debian', 'distribution': 'bullseye', 'components': ['main', 'contrib', 'non-free']}, {'url': 'http://deb.debian.org/debian', 'distribution': 'bullseye-updates', 'components': ['main', 'contrib', 'non-free']}, {'url': 'http://security.debian.org/debian-security', 'distribution': 'bullseye-security', 'components': ['main', 'contrib', 'non-free']}], 'debian_12': [{'url': 'http://deb.debian.org/debian', 'distribution': 'bookworm', 'components': ['main', 'contrib', 'non-free']}, {'url': 'http://deb.debian.org/debian', 'distribution': 'bookworm-updates', 'components': ['main', 'contrib', 'non-free']}, {'url': 'http://security.debian.org/debian-security', 'distribution': 'bookworm-security', 'components': ['main', 'contrib', 'non-free']}]}
 r""" Default value of the field path 'Dpkg configuration sources' """
-
-
-
-DashboardSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
-r"""
-Dashboard severity threshold.
-
-Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)
-
-default: medium
-"""
-DASHBOARDSEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
-r"""The values for the 'Dashboard severity threshold' enum"""
-DASHBOARDSEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
-r"""The values for the 'Dashboard severity threshold' enum"""
-DASHBOARDSEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
-r"""The values for the 'Dashboard severity threshold' enum"""
-DASHBOARDSEVERITYTHRESHOLD_CRITICAL: Literal['critical'] = "critical"
-r"""The values for the 'Dashboard severity threshold' enum"""
-
-
-
-DashboardSeverityThreshold0 = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
-r"""
-Dashboard severity threshold.
-
-Minimum severity level to display on the output page, the vulnerabilities below are not displayed (low, medium, high, critical)
-
-default: critical
-"""
-DASHBOARDSEVERITYTHRESHOLD0_LOW: Literal['low'] = "low"
-r"""The values for the 'Dashboard severity threshold' enum"""
-DASHBOARDSEVERITYTHRESHOLD0_MEDIUM: Literal['medium'] = "medium"
-r"""The values for the 'Dashboard severity threshold' enum"""
-DASHBOARDSEVERITYTHRESHOLD0_HIGH: Literal['high'] = "high"
-r"""The values for the 'Dashboard severity threshold' enum"""
-DASHBOARDSEVERITYTHRESHOLD0_CRITICAL: Literal['critical'] = "critical"
-r"""The values for the 'Dashboard severity threshold' enum"""
 
 
 
@@ -338,30 +290,6 @@ r""" Default value of the field path 'Snyk configuration files-no-install' """
 
 
 
-FIX_SEVERITY_THRESHOLD_DEFAULT = 'high'
-r""" Default value of the field path 'Trivy filesystem configuration fix-severity-threshold' """
-
-
-
-FixSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
-r"""
-Fix severity threshold.
-
-Minimum severity level of the vulnerabilities to fix: vulnerabilities below this threshold are reported and ignored, not pinned, to limit the churn of transitive fixes (low, medium, high, critical)
-
-default: high
-"""
-FIXSEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
-r"""The values for the 'Fix severity threshold' enum"""
-FIXSEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
-r"""The values for the 'Fix severity threshold' enum"""
-FIXSEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
-r"""The values for the 'Fix severity threshold' enum"""
-FIXSEVERITYTHRESHOLD_CRITICAL: Literal['critical'] = "critical"
-r"""The values for the 'Fix severity threshold' enum"""
-
-
-
 IGNORE_UNFIXED_DEFAULT = False
 r""" Default value of the field path 'Trivy image configuration ignore-unfixed' """
 
@@ -424,23 +352,23 @@ class RenovateConfiguration(TypedDict, total=False):
 
 
 
-SEVERITY_THRESHOLD0_DEFAULT = 'critical'
-r""" Default value of the field path 'Trivy image configuration severity-threshold' """
-
-
-
-SEVERITY_THRESHOLD_DEFAULT = 'low'
-r""" Default value of the field path 'Snyk Code configuration severity-threshold' """
-
-
-
 SKIP_HOOKS_DEFAULT: list[Any] = []
 r""" Default value of the field path 'Pre-commit configuration skip-hooks' """
 
 
 
+SNYK_CODE_SEVERITY_THRESHOLD_DEFAULT = 'low'
+r""" Default value of the field path 'Snyk Code configuration severity-threshold' """
+
+
+
 SNYK_CODE_TEST_ARGUMENTS_DEFAULT: list[Any] = []
 r""" Default value of the field path 'Snyk Code configuration test-arguments' """
+
+
+
+SNYK_DASHBOARD_SEVERITY_THRESHOLD_DEFAULT = 'medium'
+r""" Default value of the field path 'Snyk configuration dashboard-severity-threshold' """
 
 
 
@@ -459,42 +387,6 @@ r""" Default value of the field path 'Snyk configuration test-arguments' """
 
 
 
-SeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high']
-r"""
-Severity threshold.
-
-Minimum severity level reported by the Snyk Code scan (low, medium, high), Snyk Code does not use the critical severity
-
-default: low
-"""
-SEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
-r"""The values for the 'Severity threshold' enum"""
-SEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
-r"""The values for the 'Severity threshold' enum"""
-SEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
-r"""The values for the 'Severity threshold' enum"""
-
-
-
-SeverityThreshold0 = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
-r"""
-Severity threshold.
-
-Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)
-
-default: critical
-"""
-SEVERITYTHRESHOLD0_LOW: Literal['low'] = "low"
-r"""The values for the 'Severity threshold' enum"""
-SEVERITYTHRESHOLD0_MEDIUM: Literal['medium'] = "medium"
-r"""The values for the 'Severity threshold' enum"""
-SEVERITYTHRESHOLD0_HIGH: Literal['high'] = "high"
-r"""The values for the 'Severity threshold' enum"""
-SEVERITYTHRESHOLD0_CRITICAL: Literal['critical'] = "critical"
-r"""The values for the 'Severity threshold' enum"""
-
-
-
 # | Snyk Code configuration.
 # | 
 # | Scan the pull request code with Snyk Code (SAST), reported as an action required check
@@ -505,12 +397,12 @@ SnykCodeConfiguration = TypedDict('SnykCodeConfiguration', {
     # | 
     # | default: True
     'enabled': bool,
-    # | Severity threshold.
+    # | Snyk Code severity threshold.
     # | 
     # | Minimum severity level reported by the Snyk Code scan (low, medium, high), Snyk Code does not use the critical severity
     # | 
     # | default: low
-    'severity-threshold': "SeverityThreshold",
+    'severity-threshold': "SnykCodeSeverityThreshold",
     # | Snyk Code test arguments.
     # | 
     # | Arguments to pass to `snyk code test`
@@ -519,6 +411,23 @@ SnykCodeConfiguration = TypedDict('SnykCodeConfiguration', {
     # |   []
     'test-arguments': list[str],
 }, total=False)
+
+
+SnykCodeSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high']
+r"""
+Snyk Code severity threshold.
+
+Minimum severity level reported by the Snyk Code scan (low, medium, high), Snyk Code does not use the critical severity
+
+default: low
+"""
+SNYKCODESEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
+r"""The values for the 'Snyk Code severity threshold' enum"""
+SNYKCODESEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
+r"""The values for the 'Snyk Code severity threshold' enum"""
+SNYKCODESEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
+r"""The values for the 'Snyk Code severity threshold' enum"""
+
 
 
 # | Snyk configuration.
@@ -549,12 +458,12 @@ SnykConfiguration = TypedDict('SnykConfiguration', {
     # | default:
     # |   []
     'excluded-files': list[str],
-    # | Dashboard severity threshold.
+    # | Snyk dashboard severity threshold.
     # | 
     # | Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)
     # | 
     # | default: medium
-    'dashboard-severity-threshold': "DashboardSeverityThreshold",
+    'dashboard-severity-threshold': "SnykDashboardSeverityThreshold",
     # | Pip install arguments.
     # | 
     # | Arguments to pass to pip install
@@ -610,6 +519,25 @@ SnykConfiguration = TypedDict('SnykConfiguration', {
 }, total=False)
 
 
+SnykDashboardSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
+r"""
+Snyk dashboard severity threshold.
+
+Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)
+
+default: medium
+"""
+SNYKDASHBOARDSEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
+r"""The values for the 'Snyk dashboard severity threshold' enum"""
+SNYKDASHBOARDSEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
+r"""The values for the 'Snyk dashboard severity threshold' enum"""
+SNYKDASHBOARDSEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
+r"""The values for the 'Snyk dashboard severity threshold' enum"""
+SNYKDASHBOARDSEVERITYTHRESHOLD_CRITICAL: Literal['critical'] = "critical"
+r"""The values for the 'Snyk dashboard severity threshold' enum"""
+
+
+
 # | Snyk monitor configuration.
 SnykMonitorConfiguration = TypedDict('SnykMonitorConfiguration', {
     # | Snyk monitor environment.
@@ -640,8 +568,23 @@ r""" Default value of the field path 'Trivy pull request configuration config-ta
 
 
 
+TRIVY_FILESYSTEM_DASHBOARD_SEVERITY_THRESHOLD_DEFAULT = 'critical'
+r""" Default value of the field path 'Trivy filesystem configuration dashboard-severity-threshold' """
+
+
+
+TRIVY_FILESYSTEM_FIX_SEVERITY_THRESHOLD_DEFAULT = 'high'
+r""" Default value of the field path 'Trivy filesystem configuration fix-severity-threshold' """
+
+
+
 TRIVY_IGNORE_FILE_DEFAULT = '.github/.trivyignore.yaml'
 r""" Default value of the field path 'Trivy pull request configuration ignore-file' """
+
+
+
+TRIVY_IMAGE_SEVERITY_THRESHOLD_DEFAULT = 'critical'
+r""" Default value of the field path 'Trivy image configuration severity-threshold' """
 
 
 
@@ -690,18 +633,18 @@ TrivyFilesystemConfiguration = TypedDict('TrivyFilesystemConfiguration', {
     # | 
     # | default: True
     'auto-fix': bool,
-    # | Fix severity threshold.
+    # | Trivy filesystem fix severity threshold.
     # | 
     # | Minimum severity level of the vulnerabilities to fix: vulnerabilities below this threshold are reported and ignored, not pinned, to limit the churn of transitive fixes (low, medium, high, critical)
     # | 
     # | default: high
-    'fix-severity-threshold': "FixSeverityThreshold",
-    # | Dashboard severity threshold.
+    'fix-severity-threshold': "TrivyFilesystemFixSeverityThreshold",
+    # | Trivy filesystem dashboard severity threshold.
     # | 
     # | Minimum severity level to display on the output page, the vulnerabilities below are not displayed (low, medium, high, critical)
     # | 
     # | default: critical
-    'dashboard-severity-threshold': "DashboardSeverityThreshold0",
+    'dashboard-severity-threshold': "TrivyFilesystemDashboardSeverityThreshold",
     # | Excluded files.
     # | 
     # | List of regex patterns for file names to exclude from the Trivy dependencies output page
@@ -724,6 +667,44 @@ TrivyFilesystemConfiguration = TypedDict('TrivyFilesystemConfiguration', {
     # |   []
     'pip-install-arguments': list[str],
 }, total=False)
+
+
+TrivyFilesystemDashboardSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
+r"""
+Trivy filesystem dashboard severity threshold.
+
+Minimum severity level to display on the output page, the vulnerabilities below are not displayed (low, medium, high, critical)
+
+default: critical
+"""
+TRIVYFILESYSTEMDASHBOARDSEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
+r"""The values for the 'Trivy filesystem dashboard severity threshold' enum"""
+TRIVYFILESYSTEMDASHBOARDSEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
+r"""The values for the 'Trivy filesystem dashboard severity threshold' enum"""
+TRIVYFILESYSTEMDASHBOARDSEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
+r"""The values for the 'Trivy filesystem dashboard severity threshold' enum"""
+TRIVYFILESYSTEMDASHBOARDSEVERITYTHRESHOLD_CRITICAL: Literal['critical'] = "critical"
+r"""The values for the 'Trivy filesystem dashboard severity threshold' enum"""
+
+
+
+TrivyFilesystemFixSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
+r"""
+Trivy filesystem fix severity threshold.
+
+Minimum severity level of the vulnerabilities to fix: vulnerabilities below this threshold are reported and ignored, not pinned, to limit the churn of transitive fixes (low, medium, high, critical)
+
+default: high
+"""
+TRIVYFILESYSTEMFIXSEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
+r"""The values for the 'Trivy filesystem fix severity threshold' enum"""
+TRIVYFILESYSTEMFIXSEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
+r"""The values for the 'Trivy filesystem fix severity threshold' enum"""
+TRIVYFILESYSTEMFIXSEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
+r"""The values for the 'Trivy filesystem fix severity threshold' enum"""
+TRIVYFILESYSTEMFIXSEVERITYTHRESHOLD_CRITICAL: Literal['critical'] = "critical"
+r"""The values for the 'Trivy filesystem fix severity threshold' enum"""
+
 
 
 # | Trivy image configuration.
@@ -756,12 +737,12 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     # | 
     # | default: auto
     'app-structure': "ApplicationDirectoryStructure",
-    # | Severity threshold.
+    # | Trivy image severity threshold.
     # | 
     # | Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)
     # | 
     # | default: critical
-    'severity-threshold': "SeverityThreshold0",
+    'severity-threshold': "TrivyImageSeverityThreshold",
     # | Ignore unfixed.
     # | 
     # | Do not report the vulnerabilities that have no fix yet
@@ -783,6 +764,25 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     # |   []
     'collapsed-images': list["CollapsedImage"],
 }, total=False)
+
+
+TrivyImageSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
+r"""
+Trivy image severity threshold.
+
+Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)
+
+default: critical
+"""
+TRIVYIMAGESEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
+r"""The values for the 'Trivy image severity threshold' enum"""
+TRIVYIMAGESEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
+r"""The values for the 'Trivy image severity threshold' enum"""
+TRIVYIMAGESEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
+r"""The values for the 'Trivy image severity threshold' enum"""
+TRIVYIMAGESEVERITYTHRESHOLD_CRITICAL: Literal['critical'] = "critical"
+r"""The values for the 'Trivy image severity threshold' enum"""
+
 
 
 # | Trivy pull request configuration.

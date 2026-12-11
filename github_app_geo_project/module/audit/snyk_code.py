@@ -112,7 +112,7 @@ async def scan(
     Returns the success, whether the findings have to be reported as an
     ``action_required`` warning, and the summary of the check run.
     """
-    severity = config.get("severity-threshold", audit_configuration.SEVERITY_THRESHOLD_DEFAULT)
+    severity = config.get("severity-threshold", audit_configuration.SNYK_CODE_SEVERITY_THRESHOLD_DEFAULT)
     arguments = config.get("test-arguments", audit_configuration.SNYK_CODE_TEST_ARGUMENTS_DEFAULT)
 
     async with (
