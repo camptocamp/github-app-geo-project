@@ -2859,7 +2859,15 @@ async def _registry_pull_token(
 ) -> str | None:
     """Exchange the credentials for a short-lived registry pull token (``None`` for public Docker Hub)."""
     if host == "ghcr.io":
-        auth: aiohttp.BasicAuth | None = aiohttp.BasicAuth("ghci", github_token)
+        # ghcr.io does not accept GitHub App installation tokens to pull private packages (GitHub
+        # platform limitation): a classic PAT with `read:packages` is used when configured.
+        username = os.environ.get("GHCR_USERNAME")
+        password = os.environ.get("GHCR_TOKEN")
+        auth: aiohttp.BasicAuth | None = (
+            aiohttp.BasicAuth(username, password)
+            if username and password
+            else aiohttp.BasicAuth("ghci", github_token)
+        )
         token_url = f"https://ghcr.io/token?scope=repository:{path}:pull"
     else:
         username = os.environ.get("DOCKERHUB_USERNAME")
@@ -2922,12 +2930,18 @@ async def _ghcr_access_error(session: aiohttp.ClientSession, image: str, github_
     _digest, error = await _resolve_tag_digest(session, _GHCR_HOST, path, reference, github_token)
     if error in ("registry error 401", "registry error 403"):
         _LOGGER.warning("The GitHub application cannot pull %s: %s", image, error)
-        return (
-            f"Failed to scan the image `{image}`: the GitHub application has no permission to pull this "
-            "private image (ghcr.io denied the access). Grant the application access to the package, or "
-            "link the package to a repository where the application is installed with the "
-            "`packages: read` permission"
-        )
+        if os.environ.get("GHCR_USERNAME") and os.environ.get("GHCR_TOKEN"):
+            reason = (
+                "ghcr.io denied the pull (DENIED): the configured `GHCR_TOKEN` cannot access this "
+                "private package, check its `read:packages` scope and the package access"
+            )
+        else:
+            reason = (
+                "ghcr.io denied the pull of this private image (DENIED): GitHub App installation tokens "
+                "cannot pull private ghcr.io packages (GitHub platform limitation). Configure a classic "
+                "PAT with `read:packages` in `GHCR_USERNAME`/`GHCR_TOKEN`, or make the package public"
+            )
+        return f"Failed to scan the image `{image}`: {reason}"
     if error == "not-published":
         _LOGGER.warning("The image %s does not exist on ghcr.io", image)
         return (
@@ -2945,7 +2959,12 @@ async def _docker_config_dir(hosts: set[str], github_token: str) -> str:
     """
     auths: dict[str, dict[str, str]] = {}
     if any(host == "ghcr.io" for host in hosts):
-        auths["ghcr.io"] = {"auth": base64.b64encode(f"ghci:{github_token}".encode()).decode()}
+        # ghcr.io does not accept GitHub App installation tokens to pull private packages (GitHub
+        # platform limitation): a classic PAT with `read:packages` is used when configured.
+        username = os.environ.get("GHCR_USERNAME")
+        password = os.environ.get("GHCR_TOKEN")
+        credential = f"{username}:{password}" if username and password else f"ghci:{github_token}"
+        auths["ghcr.io"] = {"auth": base64.b64encode(credential.encode()).decode()}
     if any(host == "docker.io" for host in hosts):
         username = os.environ.get("DOCKERHUB_USERNAME")
         password = os.environ.get("DOCKERHUB_PASSWORD")

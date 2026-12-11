@@ -246,19 +246,24 @@ works). The whole feature runs **inside the GHCI worker pods**:
   `cache may be in use by another process: timeout` (see the
   [Trivy troubleshooting](https://trivy.dev/docs/v0.76/guide/references/troubleshooting#cache-lock-errors)).
   An image shared by several applications is therefore **not scanned twice**.
-- A temporary `DOCKER_CONFIG` file is written with the GitHub App installation token for
-  `ghcr.io` (and the Docker Hub credentials when configured) so that cosign and Trivy can pull
-  the private images without being rate limited; images of the other registries (like
+- A temporary `DOCKER_CONFIG` file is written with the registry credentials so that cosign and
+  Trivy can pull the images without being rate limited; images of the other registries (like
   `camptocamp.azurecr.io`) are **skipped** with a message, as GHCI has no credentials for them:
-  they are not counted as scan errors.
+  they are not counted as scan errors. For `ghcr.io`, **ghcr.io does not accept GitHub App
+  installation tokens to pull private packages** (GitHub platform limitation, the `packages: read`
+  permission only covers the REST Packages API): set the `GHCR_USERNAME` and `GHCR_TOKEN`
+  environment variables to a **classic PAT with the `read:packages` scope** to scan the private
+  images; without them the installation token is used and only the public images can be pulled.
+  The Docker Hub credentials are configured with `DOCKERHUB_USERNAME` and `DOCKERHUB_PASSWORD`.
 - Before scanning a `ghcr.io` image, the **pull access is verified** by resolving its manifest
-  with the GitHub App installation token (the same credentials Trivy uses). A private package
-  the application cannot pull (`DENIED`) or an image/tag that does not exist is reported as a
-  scan error with a clear, actionable message, and cosign and Trivy are not run for it. Without
-  this check Trivy reports a generic `unable to find the specified image` error listing the
-  absent local docker, containerd and podman daemons first, hiding the real remote cause. A
-  transient registry error does not block the scan; when Trivy fails anyway, the reported
-  reason prefers the `remote error` line of its output over the local daemon errors.
+  with the same credentials Trivy uses. A private package that cannot be pulled (`DENIED`) or an
+  image/tag that does not exist is reported as a scan error with a clear, actionable message
+  (the platform limitation and the `GHCR_USERNAME`/`GHCR_TOKEN` solution for a denied pull), and
+  cosign and Trivy are not run for it. Without this check Trivy reports a generic
+  `unable to find the specified image` error listing the absent local docker, containerd and
+  podman daemons first, hiding the real remote cause. A transient registry error does not block
+  the scan; when Trivy fails anyway, the reported reason prefers the `remote error` line of its
+  output over the local daemon errors.
 - The image scans prefer the **SBOM attestation** over pulling the image (see
   [SBOM attestation scans](#sbom-attestation-scans)).
 - The Trivy database cache is written to `/var/www/.cache/trivy` (the same writable directory
@@ -321,8 +326,9 @@ on the default branch, when `audit.trivy.image.enabled` is set (default) and a
   version**.
 - Each distinct digest is scanned with `trivy image --format=json <host>/<name>@<digest>`, sharing
   the `_TRIVY_LOCK` and the Trivy database cache with the other Trivy jobs. A temporary
-  `DOCKER_CONFIG` file is written with the registry credentials so that Trivy can pull the private
-  `ghcr.io` images; the `packages: read` permission is therefore required on the application.
+  `DOCKER_CONFIG` file is written with the registry credentials described above: pulling the
+  private `ghcr.io` images requires the `GHCR_USERNAME`/`GHCR_TOKEN` classic PAT, the GitHub App
+  installation token only gives access to the public images.
 
 Every `trivy-published (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-published-<branch>` page, listing per scanned image its

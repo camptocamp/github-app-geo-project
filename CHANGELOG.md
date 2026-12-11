@@ -10,7 +10,9 @@
 
 ### Changed
 
-- **Audit**: The Trivy container images scan now verifies the `ghcr.io` pull access before scanning: a private image the GitHub application cannot pull, or an image/tag that does not exist, is reported with a clear, actionable message instead of the misleading Trivy `unable to find the specified image` error, and cosign and Trivy are not run for it. When a scan fails anyway, the reported reason now prefers the remote registry error over the absent local docker/containerd/podman daemon errors.
+- **Audit**: The Trivy container images scan now verifies the `ghcr.io` pull access before scanning: a private image that cannot be pulled, or an image/tag that does not exist, is reported with a clear, actionable message instead of the misleading Trivy `unable to find the specified image` error, and cosign and Trivy are not run for it. When a scan fails anyway, the reported reason now prefers the remote registry error over the absent local docker/containerd/podman daemon errors.
+
+- **Audit**: New `GHCR_USERNAME`/`GHCR_TOKEN` environment variables (a classic PAT with the `read:packages` scope) used as the `ghcr.io` credentials of the Trivy container images scans: ghcr.io does not accept GitHub App installation tokens to pull private packages (GitHub platform limitation, the `packages: read` permission only covers the REST Packages API), so without this PAT only the public images could be scanned. The denied-access message explains the limitation and this solution.
 
 ## 2026-12-10
 

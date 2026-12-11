@@ -6134,8 +6134,10 @@ def test_trivy_failure_reason_prefers_the_remote_error() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 403])
-async def test_ghcr_access_error_denied(status: int) -> None:
-    """A denied pull of a private image gives an actionable permission message."""
+async def test_ghcr_access_error_denied(status: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A denied pull of a private image explains the GitHub App token limitation and the PAT solution."""
+    monkeypatch.delenv("GHCR_USERNAME", raising=False)
+    monkeypatch.delenv("GHCR_TOKEN", raising=False)
     with patch.object(
         audit_utils,
         "_resolve_tag_digest",
@@ -6143,10 +6145,55 @@ async def test_ghcr_access_error_denied(status: int) -> None:
     ):
         error = await audit_utils._ghcr_access_error(Mock(), "ghcr.io/camptocamp/private:1", "tok")
     assert error == (
-        "Failed to scan the image `ghcr.io/camptocamp/private:1`: the GitHub application has no permission "
-        "to pull this private image (ghcr.io denied the access). Grant the application access to the package, "
-        "or link the package to a repository where the application is installed with the `packages: read` permission"
+        "Failed to scan the image `ghcr.io/camptocamp/private:1`: ghcr.io denied the pull of this private "
+        "image (DENIED): GitHub App installation tokens cannot pull private ghcr.io packages "
+        "(GitHub platform limitation). Configure a classic PAT with `read:packages` in "
+        "`GHCR_USERNAME`/`GHCR_TOKEN`, or make the package public"
     )
+
+
+@pytest.mark.asyncio
+async def test_ghcr_access_error_denied_with_a_configured_pat(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With a configured PAT the denied pull points at the PAT instead of the platform limitation."""
+    monkeypatch.setenv("GHCR_USERNAME", "bot")
+    monkeypatch.setenv("GHCR_TOKEN", "ghp_pat")
+    with patch.object(
+        audit_utils,
+        "_resolve_tag_digest",
+        AsyncMock(return_value=(None, "registry error 403")),
+    ):
+        error = await audit_utils._ghcr_access_error(Mock(), "ghcr.io/camptocamp/private:1", "tok")
+    assert error == (
+        "Failed to scan the image `ghcr.io/camptocamp/private:1`: ghcr.io denied the pull (DENIED): "
+        "the configured `GHCR_TOKEN` cannot access this private package, check its `read:packages` "
+        "scope and the package access"
+    )
+
+
+@pytest.mark.asyncio
+async def test_docker_config_dir_uses_the_ghcr_pat_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ghcr.io credential is the configured classic PAT, the installation token otherwise."""
+    monkeypatch.setenv("GHCR_USERNAME", "bot")
+    monkeypatch.setenv("GHCR_TOKEN", "ghp_pat")
+    config_dir = await audit_utils._docker_config_dir({"ghcr.io"}, "ghs_token")
+    try:
+        async with await anyio.Path(config_dir, "config.json").open(encoding="utf-8") as file:
+            config = json.loads(await file.read())
+        assert base64.b64decode(config["auths"]["ghcr.io"]["auth"]).decode() == "bot:ghp_pat"
+    finally:
+        await anyio.Path(config_dir, "config.json").unlink()
+        await anyio.Path(config_dir).rmdir()
+
+    monkeypatch.delenv("GHCR_USERNAME")
+    monkeypatch.delenv("GHCR_TOKEN")
+    config_dir = await audit_utils._docker_config_dir({"ghcr.io"}, "ghs_token")
+    try:
+        async with await anyio.Path(config_dir, "config.json").open(encoding="utf-8") as file:
+            config = json.loads(await file.read())
+        assert base64.b64decode(config["auths"]["ghcr.io"]["auth"]).decode() == "ghci:ghs_token"
+    finally:
+        await anyio.Path(config_dir, "config.json").unlink()
+        await anyio.Path(config_dir).rmdir()
 
 
 @pytest.mark.asyncio
@@ -6341,8 +6388,12 @@ async def test_trivy_images_collapses_the_configured_images(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_trivy_images_reports_the_inaccessible_images(tmp_path: Path) -> None:
+async def test_trivy_images_reports_the_inaccessible_images(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A denied or missing ghcr.io image gets a clear scan error without running cosign or Trivy."""
+    monkeypatch.delenv("GHCR_USERNAME", raising=False)
+    monkeypatch.delenv("GHCR_TOKEN", raising=False)
     commands: list[list[str]] = []
 
     async def fake_run_timeout(command: list[str], *args: object, **kwargs: object):
@@ -6387,7 +6438,10 @@ async def test_trivy_images_reports_the_inaccessible_images(tmp_path: Path) -> N
     assert report.image_count == 3
     assert report.scan_errors == 2
     images = {image.image: image for image in report.applications[0].images}
-    assert "no permission to pull this private image" in images["ghcr.io/camptocamp/private:1"].scan_error
+    assert (
+        "GitHub App installation tokens cannot pull private ghcr.io packages"
+        in images["ghcr.io/camptocamp/private:1"].scan_error
+    )
     assert "does not exist on ghcr.io" in images["ghcr.io/camptocamp/deleted:1"].scan_error
     assert images["ghcr.io/camptocamp/public:1"].scan_error == ""
     # Neither cosign nor Trivy is run for the inaccessible images.
