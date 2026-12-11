@@ -6109,6 +6109,95 @@ def test_trivy_failure_reason_truncates_the_stderr() -> None:
     assert reason == f"Failed to scan the image `img:1`: {'x' * 300}..."
 
 
+def test_trivy_failure_reason_prefers_the_remote_error() -> None:
+    """The remote registry error is the real cause, the local daemon errors are noise."""
+    message = module_utils.AnsiProcessMessage(
+        ["trivy"],
+        1,
+        "",
+        "2026-12-10T21:33:00Z\tFATAL\tFatal error\trun error: image scan error: scan error: "
+        'unable to initialize container image: unable to find the specified image "ghcr.io/camptocamp/private:1" '
+        'in ["docker" "containerd" "podman" "remote"]: 4 errors occurred:\n'
+        "\t* docker error: unable to inspect the image: failed to connect to the docker API at "
+        "unix:///var/run/docker.sock: dial unix /var/run/docker.sock: connect: no such file or directory\n"
+        "\t* containerd error: containerd socket not found: /run/containerd/containerd.sock\n"
+        "\t* podman error: unable to initialize Podman client: no podman socket found\n"
+        "\t* remote error: GET https://ghcr.io/v2/camptocamp/private/manifests/1: "
+        "DENIED: requested access to the resource is denied\n",
+    )
+    reason = audit_utils._trivy_failure_reason("ghcr.io/camptocamp/private:1", message)
+    assert reason == (
+        "Failed to scan the image `ghcr.io/camptocamp/private:1`: "
+        "GET https://ghcr.io/v2/camptocamp/private/manifests/1: DENIED: requested access to the resource is denied"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+async def test_ghcr_access_error_denied(status: int) -> None:
+    """A denied pull of a private image gives an actionable permission message."""
+    with patch.object(
+        audit_utils,
+        "_resolve_tag_digest",
+        AsyncMock(return_value=(None, f"registry error {status}")),
+    ):
+        error = await audit_utils._ghcr_access_error(Mock(), "ghcr.io/camptocamp/private:1", "tok")
+    assert error == (
+        "Failed to scan the image `ghcr.io/camptocamp/private:1`: the GitHub application has no permission "
+        "to pull this private image (ghcr.io denied the access). Grant the application access to the package, "
+        "or link the package to a repository where the application is installed with the `packages: read` permission"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ghcr_access_error_not_published() -> None:
+    """A missing image or tag is reported as not existing, not as a permission problem."""
+    with patch.object(
+        audit_utils,
+        "_resolve_tag_digest",
+        AsyncMock(return_value=(None, "not-published")),
+    ):
+        error = await audit_utils._ghcr_access_error(Mock(), "ghcr.io/camptocamp/img:deleted", "tok")
+    assert error == (
+        "Failed to scan the image `ghcr.io/camptocamp/img:deleted`: the image or tag does not exist "
+        "on ghcr.io (deleted or never published)"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("digest", "resolve_error"),
+    [("sha256:d1", ""), (None, "registry error 500"), (None, "registry error: connection reset")],
+)
+async def test_ghcr_access_error_does_not_block_the_scan(digest: str | None, resolve_error: str) -> None:
+    """A successful resolution or a transient registry error lets the scan proceed."""
+    with patch.object(
+        audit_utils,
+        "_resolve_tag_digest",
+        AsyncMock(return_value=(digest, resolve_error)),
+    ):
+        assert await audit_utils._ghcr_access_error(Mock(), "ghcr.io/camptocamp/img:1", "tok") == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("image", "expected_path", "expected_reference"),
+    [
+        ("ghcr.io/camptocamp/img:1.0", "camptocamp/img", "1.0"),
+        ("ghcr.io/camptocamp/img@sha256:d1", "camptocamp/img", "sha256:d1"),
+        ("ghcr.io/camptocamp/img", "camptocamp/img", "latest"),
+    ],
+)
+async def test_ghcr_access_error_parses_the_reference(
+    image: str, expected_path: str, expected_reference: str
+) -> None:
+    """The manifest is resolved with the image path and its tag or digest."""
+    mock_resolve = AsyncMock(return_value=("sha256:d1", ""))
+    with patch.object(audit_utils, "_resolve_tag_digest", mock_resolve):
+        await audit_utils._ghcr_access_error(Mock(), image, "tok")
+    assert mock_resolve.await_args.args[1:] == ("ghcr.io", expected_path, expected_reference, "tok")
+
+
 @pytest.mark.asyncio
 async def test_scan_image_serializes_the_image_pulls() -> None:
     """Two `trivy image` subprocesses never overlap: the filesystem cache is single writer."""
@@ -6172,6 +6261,7 @@ async def test_trivy_images_authenticates_the_registries(tmp_path: Path) -> None
             ),
         ),
         patch.object(audit_utils.module_utils, "run_timeout", side_effect=fake_run_timeout),
+        patch.object(audit_utils, "_resolve_tag_digest", AsyncMock(return_value=("sha256:d1", ""))),
     ):
         report, _messages = await audit_utils.trivy_images("main", anyio.Path(tmp_path), {}, {}, "ghs_token")
 
@@ -6218,6 +6308,7 @@ async def test_trivy_images_collapses_the_configured_images(tmp_path: Path) -> N
             new=AsyncMock(side_effect=fake_application_images),
         ),
         patch.object(audit_utils.module_utils, "run_timeout", side_effect=fake_run_timeout),
+        patch.object(audit_utils, "_resolve_tag_digest", AsyncMock(return_value=("sha256:d1", ""))),
     ):
         report, _messages = await audit_utils.trivy_images(
             "main",
@@ -6247,3 +6338,61 @@ async def test_trivy_images_collapses_the_configured_images(tmp_path: Path) -> N
         "ghcr.io/camptocamp/internal@sha256:abcd": False,
         "ghcr.io/camptocamp/public:1.0": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_trivy_images_reports_the_inaccessible_images(tmp_path: Path) -> None:
+    """A denied or missing ghcr.io image gets a clear scan error without running cosign or Trivy."""
+    commands: list[list[str]] = []
+
+    async def fake_run_timeout(command: list[str], *args: object, **kwargs: object):
+        commands.append(list(command))
+        if command[0] == "cosign":
+            return "", False, None
+        return json.dumps({"Results": []}), True, None
+
+    async def fake_resolve(_session, _host, path, _reference, _token):
+        if path == "camptocamp/private":
+            return None, "registry error 403"
+        if path == "camptocamp/deleted":
+            return None, "not-published"
+        return "sha256:d1", ""
+
+    with (
+        patch.object(audit_utils, "_TRIVY_CACHE_DIR", str(tmp_path / "trivy-cache")),
+        patch.object(
+            audit_utils,
+            "discover_applications",
+            new=AsyncMock(return_value=["apps/int/demo/app"]),
+        ),
+        patch.object(
+            audit_utils,
+            "application_images",
+            new=AsyncMock(
+                return_value=(
+                    {
+                        "ghcr.io/camptocamp/private:1",
+                        "ghcr.io/camptocamp/deleted:1",
+                        "ghcr.io/camptocamp/public:1",
+                    },
+                    "",
+                )
+            ),
+        ),
+        patch.object(audit_utils, "_resolve_tag_digest", side_effect=fake_resolve),
+        patch.object(audit_utils.module_utils, "run_timeout", side_effect=fake_run_timeout),
+    ):
+        report, _messages = await audit_utils.trivy_images("main", anyio.Path(tmp_path), {}, {}, "ghs_token")
+
+    assert report.image_count == 3
+    assert report.scan_errors == 2
+    images = {image.image: image for image in report.applications[0].images}
+    assert "no permission to pull this private image" in images["ghcr.io/camptocamp/private:1"].scan_error
+    assert "does not exist on ghcr.io" in images["ghcr.io/camptocamp/deleted:1"].scan_error
+    assert images["ghcr.io/camptocamp/public:1"].scan_error == ""
+    # Neither cosign nor Trivy is run for the inaccessible images.
+    assert commands
+    for command in commands:
+        assert "ghcr.io/camptocamp/private:1" not in command
+        assert "ghcr.io/camptocamp/deleted:1" not in command
+    assert any(command[-1] == "ghcr.io/camptocamp/public:1" for command in commands)
