@@ -8,6 +8,10 @@
 
 - **Audit**: New Snyk Code (SAST) pull request check: every `opened`, `reopened` or `synchronize` pull request event spawns a `snyk-code-pull-request (<number>)` job that runs `snyk code test --json` on the head of the pull request and reports the code vulnerabilities (severity, rule, file, line, message) in the check run summary. The findings do not fail the pull request: the check run is completed with the `action_required` conclusion (orange warning), red only when Snyk Code itself failed to run. All the severities are reported by default; configurable with `audit.snyk-code.enabled` (default `true`), `audit.snyk-code.severity-threshold` (default `low`) and `audit.snyk-code.test-arguments` in `.github/ghci.yaml`. Snyk Code must be enabled on the Snyk organization.
 
+### Changed
+
+- **Audit**: The Trivy container images scan now verifies the `ghcr.io` pull access before scanning: a private image the GitHub application cannot pull, or an image/tag that does not exist, is reported with a clear, actionable message instead of the misleading Trivy `unable to find the specified image` error, and cosign and Trivy are not run for it. When a scan fails anyway, the reported reason now prefers the remote registry error over the absent local docker/containerd/podman daemon errors.
+
 ## 2026-12-10
 
 ### Added

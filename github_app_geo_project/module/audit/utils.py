@@ -2471,9 +2471,9 @@ def _trivy_failure_reason(image: str, message: module_utils.Message | None) -> s
     Build the scan error of an image whose Trivy scan failed.
 
     The failure reason is extracted from the process message: a killed scan is reported as a
-    timeout, otherwise the last fatal line of the Trivy stderr gives the cause (denied, not
-    found, ...). Without the reason a scan error is not actionable: an inaccessible private
-    image and a Trivy crash look the same.
+    timeout, otherwise the remote registry error line of the Trivy stderr gives the cause
+    (denied, not found, ...), falling back to the last fatal line. Without the reason a scan
+    error is not actionable: an inaccessible private image and a Trivy crash look the same.
     """
     reason = ""
     if isinstance(message, module_utils.AnsiProcessMessage):
@@ -2481,12 +2481,21 @@ def _trivy_failure_reason(image: str, message: module_utils.Message | None) -> s
             reason = "timeout"
         else:
             lines = [line.strip() for line in message.plain_stderr.splitlines() if line.strip()]
+            # Trivy tries the local docker, containerd and podman daemons before the remote
+            # registry: when they are all absent the fatal line only says "unable to find the
+            # specified image ... 4 errors occurred", the real cause is in the remote error line.
             for line in reversed(lines):
-                # The Trivy failure lines look like `2026-12-04T09:44:03Z FATAL image scan error: ...`.
-                fatal_index = line.find("FATAL")
-                if fatal_index != -1:
-                    reason = line[fatal_index + len("FATAL") :].strip()
+                remote_index = line.find("remote error:")
+                if remote_index != -1:
+                    reason = line[remote_index + len("remote error:") :].strip()
                     break
+            if not reason:
+                for line in reversed(lines):
+                    # The Trivy failure lines look like `2026-12-04T09:44:03Z FATAL image scan error: ...`.
+                    fatal_index = line.find("FATAL")
+                    if fatal_index != -1:
+                        reason = line[fatal_index + len("FATAL") :].strip()
+                        break
             if not reason and lines:
                 reason = lines[-1]
     if len(reason) > _TRIVY_FAILURE_REASON_MAX_LENGTH:
@@ -2649,7 +2658,9 @@ async def trivy_images(
 
     A temporary `DOCKER_CONFIG` file is written with the registry credentials so that cosign
     and Trivy can pull the private `ghcr.io` images and the Docker Hub images without being
-    rate limited; images on other registries are skipped.
+    rate limited; images on other registries are skipped. The `ghcr.io` pull access is verified
+    before the scan: an image the application cannot pull, or that does not exist, is reported
+    with a clear message instead of running cosign and Trivy.
 
     Returns the report and the list of messages logged during the scan.
     """
@@ -2715,13 +2726,19 @@ async def trivy_images(
     config_dir = await _docker_config_dir(hosts, github_token)
     env["DOCKER_CONFIG"] = config_dir
     semaphore = asyncio.Semaphore(_TRIVY_CONCURRENCY)
+    timeout = aiohttp.ClientTimeout(total=_TIMEOUT_REGISTRY.total_seconds())
 
-    async def _scan(image: str) -> TrivyImage:
+    async def _scan(image: str, session: aiohttp.ClientSession) -> TrivyImage:
         async with semaphore:
+            if _image_registry_host(image) == _GHCR_HOST:
+                access_error = await _ghcr_access_error(session, image, github_token)
+                if access_error:
+                    return TrivyImage(image=image, scan_error=access_error)
             return await scan_image(image, severity, ignore_unfixed, env, cwd)
 
     try:
-        scanned = await asyncio.gather(*(_scan(image) for image in sorted(unique_images)))
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            scanned = await asyncio.gather(*(_scan(image, session) for image in sorted(unique_images)))
     finally:
         # The temporary directory only holds the generated config.json.
         await (anyio.Path(config_dir) / "config.json").unlink(missing_ok=True)
@@ -2884,6 +2901,40 @@ async def _resolve_tag_digest(
     except (aiohttp.ClientError, TimeoutError) as error:
         return None, f"registry error: {error}"
     return (digest, "") if digest else (None, "no digest in the response")
+
+
+async def _ghcr_access_error(session: aiohttp.ClientSession, image: str, github_token: str) -> str:
+    """
+    Check that the GitHub application can pull a ``ghcr.io`` image, return a clear error or ``""``.
+
+    A denied pull of a private package is reported by Trivy as a generic "unable to find the
+    specified image" error listing the absent local docker, containerd and podman daemons first:
+    resolving the manifest with the same credentials before the scan gives an actionable message
+    and avoids running cosign and Trivy for an image that cannot be pulled. A transient registry
+    error does not block the scan.
+    """
+    remainder = image[len(_GHCR_HOST) + 1 :]
+    path, separator, reference = remainder.partition("@")
+    if not separator:
+        path, separator, reference = remainder.rpartition(":")
+        if not separator:
+            path, reference = remainder, "latest"
+    _digest, error = await _resolve_tag_digest(session, _GHCR_HOST, path, reference, github_token)
+    if error in ("registry error 401", "registry error 403"):
+        _LOGGER.warning("The GitHub application cannot pull %s: %s", image, error)
+        return (
+            f"Failed to scan the image `{image}`: the GitHub application has no permission to pull this "
+            "private image (ghcr.io denied the access). Grant the application access to the package, or "
+            "link the package to a repository where the application is installed with the "
+            "`packages: read` permission"
+        )
+    if error == "not-published":
+        _LOGGER.warning("The image %s does not exist on ghcr.io", image)
+        return (
+            f"Failed to scan the image `{image}`: the image or tag does not exist on ghcr.io "
+            "(deleted or never published)"
+        )
+    return ""
 
 
 async def _docker_config_dir(hosts: set[str], github_token: str) -> str:

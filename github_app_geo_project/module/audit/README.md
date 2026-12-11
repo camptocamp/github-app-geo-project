@@ -251,6 +251,14 @@ works). The whole feature runs **inside the GHCI worker pods**:
   the private images without being rate limited; images of the other registries (like
   `camptocamp.azurecr.io`) are **skipped** with a message, as GHCI has no credentials for them:
   they are not counted as scan errors.
+- Before scanning a `ghcr.io` image, the **pull access is verified** by resolving its manifest
+  with the GitHub App installation token (the same credentials Trivy uses). A private package
+  the application cannot pull (`DENIED`) or an image/tag that does not exist is reported as a
+  scan error with a clear, actionable message, and cosign and Trivy are not run for it. Without
+  this check Trivy reports a generic `unable to find the specified image` error listing the
+  absent local docker, containerd and podman daemons first, hiding the real remote cause. A
+  transient registry error does not block the scan; when Trivy fails anyway, the reported
+  reason prefers the `remote error` line of its output over the local daemon errors.
 - The image scans prefer the **SBOM attestation** over pulling the image (see
   [SBOM attestation scans](#sbom-attestation-scans)).
 - The Trivy database cache is written to `/var/www/.cache/trivy` (the same writable directory
