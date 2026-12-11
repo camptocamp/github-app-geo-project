@@ -2668,7 +2668,7 @@ async def trivy_images(
     )
     severity = local_config.get(
         "severity-threshold",
-        config.get("severity-threshold", configuration.SEVERITY_THRESHOLD_DEFAULT),
+        config.get("severity-threshold", configuration.SEVERITY_THRESHOLD0_DEFAULT),
     )
     ignore_unfixed = local_config.get(
         "ignore-unfixed",
@@ -2931,7 +2931,7 @@ async def trivy_published_images(
     messages: list[module_utils.Message] = []
     severity = local_config.get(
         "severity-threshold",
-        config.get("severity-threshold", configuration.SEVERITY_THRESHOLD_DEFAULT),
+        config.get("severity-threshold", configuration.SEVERITY_THRESHOLD0_DEFAULT),
     )
     ignore_unfixed = local_config.get(
         "ignore-unfixed",

@@ -51,6 +51,10 @@ AuditConfiguration = TypedDict('AuditConfiguration', {
     'enabled': bool,
     # | Snyk configuration.
     'snyk': "SnykConfiguration",
+    # | Snyk Code configuration.
+    # | 
+    # | Scan the pull request code with Snyk Code (SAST), reported as an action required check
+    'snyk-code': "SnykCodeConfiguration",
     # | Dpkg configuration.
     'dpkg': "DpkgConfiguration",
     # | Renovate configuration.
@@ -279,6 +283,11 @@ r""" Default value of the field path 'Renovate configuration enabled' """
 
 
 
+ENABLE_SNYK_CODE_PULL_REQUEST_SCAN_DEFAULT = True
+r""" Default value of the field path 'Snyk Code configuration enabled' """
+
+
+
 ENABLE_SNYK_DEFAULT = True
 r""" Default value of the field path 'Snyk configuration enabled' """
 
@@ -415,13 +424,23 @@ class RenovateConfiguration(TypedDict, total=False):
 
 
 
-SEVERITY_THRESHOLD_DEFAULT = 'critical'
+SEVERITY_THRESHOLD0_DEFAULT = 'critical'
 r""" Default value of the field path 'Trivy image configuration severity-threshold' """
+
+
+
+SEVERITY_THRESHOLD_DEFAULT = 'low'
+r""" Default value of the field path 'Snyk Code configuration severity-threshold' """
 
 
 
 SKIP_HOOKS_DEFAULT: list[Any] = []
 r""" Default value of the field path 'Pre-commit configuration skip-hooks' """
+
+
+
+SNYK_CODE_TEST_ARGUMENTS_DEFAULT: list[Any] = []
+r""" Default value of the field path 'Snyk Code configuration test-arguments' """
 
 
 
@@ -440,13 +459,13 @@ r""" Default value of the field path 'Snyk configuration test-arguments' """
 
 
 
-SeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
+SeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high']
 r"""
 Severity threshold.
 
-Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)
+Minimum severity level reported by the Snyk Code scan (low, medium, high), Snyk Code does not use the critical severity
 
-default: critical
+default: low
 """
 SEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
 r"""The values for the 'Severity threshold' enum"""
@@ -454,9 +473,52 @@ SEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
 r"""The values for the 'Severity threshold' enum"""
 SEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
 r"""The values for the 'Severity threshold' enum"""
-SEVERITYTHRESHOLD_CRITICAL: Literal['critical'] = "critical"
+
+
+
+SeverityThreshold0 = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
+r"""
+Severity threshold.
+
+Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)
+
+default: critical
+"""
+SEVERITYTHRESHOLD0_LOW: Literal['low'] = "low"
+r"""The values for the 'Severity threshold' enum"""
+SEVERITYTHRESHOLD0_MEDIUM: Literal['medium'] = "medium"
+r"""The values for the 'Severity threshold' enum"""
+SEVERITYTHRESHOLD0_HIGH: Literal['high'] = "high"
+r"""The values for the 'Severity threshold' enum"""
+SEVERITYTHRESHOLD0_CRITICAL: Literal['critical'] = "critical"
 r"""The values for the 'Severity threshold' enum"""
 
+
+
+# | Snyk Code configuration.
+# | 
+# | Scan the pull request code with Snyk Code (SAST), reported as an action required check
+SnykCodeConfiguration = TypedDict('SnykCodeConfiguration', {
+    # | Enable Snyk Code pull request scan.
+    # | 
+    # | Scan the pull requests with Snyk Code
+    # | 
+    # | default: True
+    'enabled': bool,
+    # | Severity threshold.
+    # | 
+    # | Minimum severity level reported by the Snyk Code scan (low, medium, high), Snyk Code does not use the critical severity
+    # | 
+    # | default: low
+    'severity-threshold': "SeverityThreshold",
+    # | Snyk Code test arguments.
+    # | 
+    # | Arguments to pass to `snyk code test`
+    # | 
+    # | default:
+    # |   []
+    'test-arguments': list[str],
+}, total=False)
 
 
 # | Snyk configuration.
@@ -699,7 +761,7 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     # | Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)
     # | 
     # | default: critical
-    'severity-threshold': "SeverityThreshold",
+    'severity-threshold': "SeverityThreshold0",
     # | Ignore unfixed.
     # | 
     # | Do not report the vulnerabilities that have no fix yet

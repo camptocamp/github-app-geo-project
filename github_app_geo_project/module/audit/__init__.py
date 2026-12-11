@@ -31,6 +31,7 @@ from github_app_geo_project.module import ProcessOutput
 from github_app_geo_project.module import utils as module_utils
 from github_app_geo_project.module.audit import configuration
 from github_app_geo_project.module.audit import pull_request as audit_pull_request
+from github_app_geo_project.module.audit import snyk_code as audit_snyk_code
 from github_app_geo_project.module.audit import utils as audit_utils
 from github_app_geo_project.settings import settings
 
@@ -862,7 +863,7 @@ async def _process_trivy_filesystem(
     intermediate_status: _IntermediateStatus,
 ) -> tuple[list[str], bool]:
     """
-    Audit and fix the Python, npm and Gradle dependencies of a stabilization branch with Trivy.
+    Audit and fix the Python, npm and Gradle dependencies of a branch with Trivy.
 
     The scan result is stored as an output page (remaining, ignored and low severity
     vulnerabilities), the applied fixes are pushed as a pull request, and a
@@ -1554,6 +1555,38 @@ async def _process_trivy_pull_request(
     )
 
 
+async def _process_snyk_code_pull_request(
+    context: module.ProcessContext[configuration.AuditConfiguration, _EventData],
+) -> module.ProcessOutput[_EventData, _IntermediateStatus]:
+    """
+    Scan the head of the pull request for code vulnerabilities (SAST) with Snyk Code.
+
+    The findings do not fail the pull request: the check run is completed with the
+    ``action_required`` conclusion (orange warning), and is red only when Snyk Code itself
+    failed to run.
+    """
+    snyk_code_config = context.module_config.get("snyk-code", {})
+    if not snyk_code_config.get("enabled", configuration.ENABLE_SNYK_CODE_PULL_REQUEST_SCAN_DEFAULT):
+        return module.ProcessOutput(
+            check_output={"summary": "Snyk Code pull request scan disabled for this repository."},
+        )
+
+    event_data_pull_request = githubkit.webhooks.parse_obj(
+        "pull_request",
+        context.github_event_data,
+    )
+    succeeded, action_required, summary = await audit_snyk_code.scan(
+        context.github_project,
+        event_data_pull_request.pull_request.number,
+        snyk_code_config,
+    )
+    return module.ProcessOutput(
+        success=succeeded,
+        action_required=action_required,
+        check_output={"summary": summary},
+    )
+
+
 async def _get_branch_python_version(cwd: anyio.Path) -> str:
     """Get the branch Python major.minor from the `.tool-versions` file, empty when not pinned."""
     tool_versions = cwd / ".tool-versions"
@@ -1797,7 +1830,12 @@ class Audit(
                         priority=module.PRIORITY_STATUS,
                         data=_EventData(type="trivy-pull-request"),
                         title=f"trivy-pull-request ({event_data_pull_request.pull_request.number})",
-                    )
+                    ),
+                    module.Action(
+                        priority=module.PRIORITY_STATUS,
+                        data=_EventData(type="snyk-code-pull-request"),
+                        title=f"snyk-code-pull-request ({event_data_pull_request.pull_request.number})",
+                    ),
                 ]
 
         if context.module_event_name == "push":
@@ -1960,6 +1998,11 @@ class Audit(
         # this job does not touch the issue dashboard
         if context.module_event_data.type == "trivy-pull-request":
             return await _process_trivy_pull_request(context)
+
+        # Scan the pull request with Snyk Code, reported as an action required check,
+        # this job does not touch the issue dashboard
+        if context.module_event_data.type == "snyk-code-pull-request":
+            return await _process_snyk_code_pull_request(context)
 
         # Handle cleanup when SECURITY.md is removed on default branch
         if context.module_event_data.type == "cleanup":
@@ -2320,10 +2363,18 @@ class Audit(
                 context.module_config.get("version-mapping", {}).get(version, version) for version in versions
             ]
 
+            # The default (development) branch is generally not listed in SECURITY.md, but its
+            # dependencies are audited too when a SECURITY.md is present
+            filesystem_versions = mapped_versions
+            if security_file is not None and default_branch not in mapped_versions:
+                filesystem_versions = [*mapped_versions, default_branch]
+
             all_key_starts = []
             for key in key_starts:
                 if key == _OUTDATED:
                     all_key_starts.append(_OUTDATED)
+                elif key == f"{_TRIVY_FILESYSTEM_KEY} ":
+                    all_key_starts.extend([f"{key}{version}" for version in filesystem_versions])
                 else:
                     all_key_starts.extend([f"{key}{version}" for version in mapped_versions])
             all_key_starts.extend([f"{_TRIVY_KEY} {trivy_branch}" for trivy_branch in trivy_branches])
@@ -2363,19 +2414,6 @@ class Audit(
                             title=f"snyk ({version})",
                         ),
                     )
-                if context.module_event_data.trivy_filesystem and context.module_config.get("trivy", {}).get(
-                    "filesystem", {}
-                ).get(
-                    "enabled",
-                    configuration.ENABLE_TRIVY_DEPENDENCIES_DEFAULT,
-                ):
-                    actions.append(
-                        module.Action(
-                            priority=_PRIORITY_TRIVY_FILESYSTEM,
-                            data=_EventData(type="trivy-filesystem", version=version),
-                            title=f"trivy-filesystem ({version})",
-                        ),
-                    )
                 if context.module_event_data.dpkg and context.module_config.get(
                     "dpkg",
                     {},
@@ -2388,6 +2426,20 @@ class Audit(
                             priority=_PRIORITY_DPKG,
                             data=_EventData(type="dpkg", version=version),
                             title=f"dpkg ({version})",
+                        ),
+                    )
+            if context.module_event_data.trivy_filesystem and context.module_config.get("trivy", {}).get(
+                "filesystem", {}
+            ).get(
+                "enabled",
+                configuration.ENABLE_TRIVY_DEPENDENCIES_DEFAULT,
+            ):
+                for version in filesystem_versions:
+                    actions.append(
+                        module.Action(
+                            priority=_PRIORITY_TRIVY_FILESYSTEM,
+                            data=_EventData(type="trivy-filesystem", version=version),
+                            title=f"trivy-filesystem ({version})",
                         ),
                     )
             for trivy_branch in trivy_branches:

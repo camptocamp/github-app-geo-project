@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-11
+
+### Added
+
+- **Audit**: The Trivy dependencies audit (`trivy-filesystem`) now also scans and fixes the default branch when a `SECURITY.md` is present: the default (development) branch is generally not listed in `SECURITY.md`, its dependencies were not audited. The fixes are pushed to the `ghci/audit/trivy-filesystem/<default branch>` branch with auto-merge enabled, and the branch gets its `code` line on the `/dashboard/audit` overview like the stabilization branches.
+
+- **Audit**: New Snyk Code (SAST) pull request check: every `opened`, `reopened` or `synchronize` pull request event spawns a `snyk-code-pull-request (<number>)` job that runs `snyk code test --json` on the head of the pull request and reports the code vulnerabilities (severity, rule, file, line, message) in the check run summary. The findings do not fail the pull request: the check run is completed with the `action_required` conclusion (orange warning), red only when Snyk Code itself failed to run. All the severities are reported by default; configurable with `audit.snyk-code.enabled` (default `true`), `audit.snyk-code.severity-threshold` (default `low`) and `audit.snyk-code.test-arguments` in `.github/ghci.yaml`. Snyk Code must be enabled on the Snyk organization.
+
 ## 2026-12-10
 
 ### Added
