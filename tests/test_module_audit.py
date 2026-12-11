@@ -1684,10 +1684,115 @@ async def test_process_fan_out_prunes_stale_sections_and_types() -> None:
         "Outdated version",
         "Snyk check/fix 1.2",
         "Trivy filesystem check/fix 1.2",
+        "Trivy filesystem check/fix master",
         "Cleanup",
     ]
     assert result.actions[0].data == _EventData(type="cleanup", known_versions=["1.2", "master"])
     assert result.actions[1].data == _EventData(type="snyk", version="1.2")
+
+
+def _fan_out_context(
+    event_data: _EventData,
+    security_branches: list[str] | None,
+    default_branch: str = "master",
+    apps_present: bool = False,
+) -> MagicMock:
+    """Create a mock process context of the audit fan-out job."""
+    context = Mock()
+    context.module_event_data = event_data
+    context.github_event_data = {}
+    context.module_config = {}
+    context.issue_data = ""
+    context.github_project = MagicMock()
+    context.github_project.owner = "owner"
+    context.github_project.repository = "repo"
+    context.github_project.default_branch = AsyncMock(return_value=default_branch)
+
+    security_file = MagicMock(spec=githubkit_schemas.latest.models.ContentFile)
+    security_file.content = base64.b64encode(b"# Security policy").decode("utf-8")
+
+    async def async_get_content(owner, repo, path):
+        if path == "SECURITY.md" and security_branches is not None:
+            return MagicMock(parsed_data=security_file)
+        if path == "apps" and apps_present:
+            return MagicMock(parsed_data=MagicMock())
+        raise _make_request_failed_exception(404)
+
+    context.github_project.aio_github.rest.repos.async_get_content = AsyncMock(side_effect=async_get_content)
+    context.security_md_patcher = patch(
+        "github_app_geo_project.module.audit.security_md.Security",
+    )
+    mock_security = context.security_md_patcher.start()
+    mock_security.return_value.branches.return_value = security_branches or []
+    return context
+
+
+@pytest.mark.asyncio
+async def test_process_fan_out_filesystem_default_branch() -> None:
+    """The dependencies of the default branch are audited too when a SECURITY.md is present."""
+    context = _fan_out_context(_EventData(trivy_filesystem=True), ["1.2"])
+    try:
+        result = await Audit().process(context)
+    finally:
+        context.security_md_patcher.stop()
+
+    assert result.intermediate_status is not None
+    assert result.intermediate_status.known_types == [
+        "Outdated version",
+        "Snyk check/fix 1.2",
+        "Trivy filesystem check/fix 1.2",
+        "Trivy filesystem check/fix master",
+        "Cleanup",
+    ]
+    assert [action.data for action in result.actions] == [
+        _EventData(type="cleanup", known_versions=["1.2", "master"]),
+        _EventData(type="trivy-filesystem", version="1.2"),
+        _EventData(type="trivy-filesystem", version="master"),
+    ]
+    assert result.actions[2].priority == _PRIORITY_TRIVY_FILESYSTEM
+    assert result.actions[2].title == "trivy-filesystem (master)"
+
+
+@pytest.mark.asyncio
+async def test_process_fan_out_filesystem_default_branch_listed() -> None:
+    """The default branch already listed in SECURITY.md is not scanned twice."""
+    context = _fan_out_context(_EventData(trivy_filesystem=True), ["1.2", "master"])
+    try:
+        result = await Audit().process(context)
+    finally:
+        context.security_md_patcher.stop()
+
+    assert result.intermediate_status is not None
+    assert result.intermediate_status.known_types == [
+        "Outdated version",
+        "Snyk check/fix 1.2",
+        "Snyk check/fix master",
+        "Trivy filesystem check/fix 1.2",
+        "Trivy filesystem check/fix master",
+        "Cleanup",
+    ]
+    assert [action.data for action in result.actions] == [
+        _EventData(type="cleanup", known_versions=["1.2", "master", "master"]),
+        _EventData(type="trivy-filesystem", version="1.2"),
+        _EventData(type="trivy-filesystem", version="master"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_process_fan_out_no_security_md_no_filesystem_default_branch() -> None:
+    """Without SECURITY.md the default branch dependencies are not audited."""
+    context = _fan_out_context(_EventData(trivy_filesystem=True), None, apps_present=True)
+    try:
+        result = await Audit().process(context)
+    finally:
+        context.security_md_patcher.stop()
+
+    assert result.intermediate_status is not None
+    assert result.intermediate_status.known_types == ["Trivy images master", "Cleanup"]
+    assert [action.data for action in result.actions] == [
+        _EventData(type="cleanup", known_versions=["master"]),
+        _EventData(type="trivy", version="master"),
+    ]
 
 
 def test_get_transversal_dashboard_only_trivy_checks() -> None:
@@ -5211,7 +5316,7 @@ async def test_trivy_filesystem_output_rendering() -> None:
 
 @pytest.mark.asyncio
 async def test_process_fan_out_trivy_filesystem_jobs() -> None:
-    """The fan-out creates one `trivy-filesystem` job per supported version."""
+    """The fan-out creates one `trivy-filesystem` job per supported version and the default branch."""
     context = Mock()
     context.module_event_data = _EventData(trivy_filesystem=True)
     context.github_event_data = {}
@@ -5237,8 +5342,9 @@ async def test_process_fan_out_trivy_filesystem_jobs() -> None:
         result = await Audit().process(context)
 
     actions = [action for action in result.actions if action.data.type == "trivy-filesystem"]
-    assert [action.data.version for action in actions] == ["1.2", "1.3"]
+    assert [action.data.version for action in actions] == ["1.2", "1.3", "master"]
     assert [action.priority for action in actions] == [
+        _PRIORITY_TRIVY_FILESYSTEM,
         _PRIORITY_TRIVY_FILESYSTEM,
         _PRIORITY_TRIVY_FILESYSTEM,
     ]

@@ -52,7 +52,7 @@
             },
             "dashboard-severity-threshold": {
               "type": "string",
-              "title": "Dashboard severity threshold",
+              "title": "Snyk dashboard severity threshold",
               "description": "Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)",
               "default": "medium",
               "enum": ["low", "medium", "high", "critical"]
@@ -170,6 +170,36 @@
                     "type": "string"
                   }
                 }
+              }
+            }
+          }
+        },
+        "snyk-code": {
+          "type": "object",
+          "title": "Snyk Code configuration",
+          "description": "Scan the pull request code with Snyk Code (SAST), reported as an action required check",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Enable Snyk Code pull request scan",
+              "description": "Scan the pull requests with Snyk Code",
+              "default": true
+            },
+            "severity-threshold": {
+              "type": "string",
+              "title": "Snyk Code severity threshold",
+              "description": "Minimum severity level reported by the Snyk Code scan (low, medium, high), Snyk Code does not use the critical severity",
+              "default": "low",
+              "enum": ["low", "medium", "high"]
+            },
+            "test-arguments": {
+              "type": "array",
+              "title": "Snyk Code test arguments",
+              "description": "Arguments to pass to `snyk code test`",
+              "default": [],
+              "items": {
+                "type": "string"
               }
             }
           }
@@ -342,7 +372,7 @@
                 },
                 "severity-threshold": {
                   "type": "string",
-                  "title": "Severity threshold",
+                  "title": "Trivy image severity threshold",
                   "description": "Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)",
                   "default": "critical",
                   "enum": ["low", "medium", "high", "critical"]
@@ -451,14 +481,14 @@
                 },
                 "fix-severity-threshold": {
                   "type": "string",
-                  "title": "Fix severity threshold",
+                  "title": "Trivy filesystem fix severity threshold",
                   "description": "Minimum severity level of the vulnerabilities to fix: vulnerabilities below this threshold are reported and ignored, not pinned, to limit the churn of transitive fixes (low, medium, high, critical)",
                   "default": "high",
                   "enum": ["low", "medium", "high", "critical"]
                 },
                 "dashboard-severity-threshold": {
                   "type": "string",
-                  "title": "Dashboard severity threshold",
+                  "title": "Trivy filesystem dashboard severity threshold",
                   "description": "Minimum severity level to display on the output page, the vulnerabilities below are not displayed (low, medium, high, critical)",
                   "default": "critical",
                   "enum": ["low", "medium", "high", "critical"]

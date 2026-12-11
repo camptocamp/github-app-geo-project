@@ -407,7 +407,7 @@ def _pull_request_event(action: str, number: int = 42) -> MagicMock:
 
 
 def test_get_actions_synchronize() -> None:
-    """A `synchronize` event schedules one Trivy scan job on the pull request."""
+    """A `synchronize` event schedules the Trivy and Snyk Code scan jobs on the pull request."""
     audit = Audit()
     context = MagicMock(spec=module.GetActionContext)
     context.module_event_name = "pull_request"
@@ -416,10 +416,13 @@ def test_get_actions_synchronize() -> None:
     with mock.patch("githubkit.webhooks.parse_obj", return_value=_pull_request_event("synchronize")):
         actions = audit.get_actions(context)
 
-    assert len(actions) == 1
+    assert len(actions) == 2
     assert actions[0].data == _EventData(type="trivy-pull-request")
     assert actions[0].title == "trivy-pull-request (42)"
     assert actions[0].priority == module.PRIORITY_STATUS
+    assert actions[1].data == _EventData(type="snyk-code-pull-request")
+    assert actions[1].title == "snyk-code-pull-request (42)"
+    assert actions[1].priority == module.PRIORITY_STATUS
 
 
 def test_get_actions_closed() -> None:

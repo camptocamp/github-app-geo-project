@@ -132,6 +132,9 @@ class _AuditTimeouts(BaseModel):
     )
     snyk: Annotated[Duration, Field(description="Snyk timeout")] = dt.timedelta(minutes=5)
     snyk_fix: Annotated[Duration, Field(description="Snyk fix timeout")] = dt.timedelta(minutes=10)
+    snyk_code: Annotated[Duration, Field(description="Snyk Code pull request scan timeout")] = dt.timedelta(
+        minutes=10
+    )
     poetry_version: Annotated[Duration, Field(description="Poetry version timeout")] = dt.timedelta(
         seconds=10
     )
