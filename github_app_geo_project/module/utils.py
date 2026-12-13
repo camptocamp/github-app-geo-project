@@ -1492,9 +1492,9 @@ class GitWorktreeCache:
         Get the deterministic worktree path of a repository branch.
 
         The last element is the repository name because some tools derive the project
-        name from the folder name (e.g. Gradle, used by the Snyk monitor, names the
-        root project after the folder when `settings.gradle` has no `rootProject.name`),
-        a stable name avoids creating a new Snyk project on every run.
+        name from the folder name (e.g. Gradle names the root project after the folder
+        when `settings.gradle` has no `rootProject.name`), a stable name keeps the
+        generated artifacts identical between runs.
         """
         safe_branch = re.sub(r"[^A-Za-z0-9._-]", "-", branch)
         return (

@@ -31,14 +31,10 @@ from github_app_geo_project.module import ProcessOutput
 from github_app_geo_project.module import utils as module_utils
 from github_app_geo_project.module.audit import configuration
 from github_app_geo_project.module.audit import pull_request as audit_pull_request
-from github_app_geo_project.module.audit import snyk_code as audit_snyk_code
 from github_app_geo_project.module.audit import utils as audit_utils
 from github_app_geo_project.settings import settings
 
 _LOGGER = logging.getLogger(__name__)
-
-# Don't run Snyk in parallel
-_SNYK_LOCK = asyncio.Lock()
 
 # Don't run two Trivy scans in parallel (the scans are long and resource hungry,
 # the image scan and the dependencies scan share the vulnerability database cache)
@@ -54,6 +50,12 @@ _TRIVY_FILESYSTEM_KEY = "Trivy filesystem check/fix"
 _TRIVY_GRADLE_LOCK_KEY = "Trivy Gradle dependency locking"
 """Title of the pull request enabling Gradle dependency locking on a branch without lock files."""
 _CLEANUP = "Cleanup"
+_CONFIG_MIGRATION_KEY = "Remove the Snyk audit configuration"
+"""Title of the pull request removing the configuration of the removed audit features."""
+_CONFIG_MIGRATION_BRANCH = "ghci/audit/config-migration"
+"""Branch of the pull request removing the configuration of the removed audit features."""
+_REMOVED_CONFIG_KEYS: list[str] = ["snyk", "snyk-code"]
+"""Keys of the `audit` section of `.github/ghci.yaml` to remove, configuration of removed features."""
 
 _PRIORITY_CLEANUP = module.PRIORITY_STANDARD + 1
 """Priority of the audit `cleanup` jobs (fast, API calls only)."""
@@ -61,14 +63,14 @@ _PRIORITY_OUTDATED = module.PRIORITY_STANDARD + 2
 """Priority of the audit `outdated` jobs (fast, reads the `SECURITY.md` file)."""
 _PRIORITY_RENOVATE = module.PRIORITY_STANDARD + 3
 """Priority of the audit `renovate` fan-out jobs."""
+_PRIORITY_CONFIG_MIGRATION = module.PRIORITY_STANDARD + 4
+"""Priority of the audit `config-migration` job (fast, edits `.github/ghci.yaml`)."""
 _PRIORITY_FAN_OUT = module.PRIORITY_CRON
-"""Priority of the audit Snyk/dpkg fan-out parent jobs (short)."""
+"""Priority of the audit dpkg/Trivy fan-out parent jobs (short)."""
 _PRIORITY_RENOVATE_VERSION = module.PRIORITY_CRON + 1
 """Priority of the audit per-version `renovate` jobs."""
 _PRIORITY_DPKG = module.PRIORITY_CRON + 2
 """Priority of the audit `dpkg` jobs."""
-_PRIORITY_SNYK = module.PRIORITY_CRON + 3
-"""Priority of the audit `snyk` jobs (the slowest, serialized by `_SNYK_LOCK`)."""
 _PRIORITY_TRIVY = module.PRIORITY_CRON + 4
 """Priority of the audit `trivy` container images scan jobs (serialized by `_TRIVY_LOCK`)."""
 _PRIORITY_TRIVY_PUBLISHED = module.PRIORITY_CRON + 5
@@ -141,16 +143,16 @@ class _VulnerabilityStatus(BaseModel):
     package_version: str
     package_manager: str
     severity: str
-    snyk_id: str
+    vulnerability_id: str
     cve_ids: list[str] = []
     cwe_ids: list[str] = []
     fixed_in: list[str] = []
     is_upgradable: bool = False
     is_patchable: bool = False
     reason: str = ""
-    """The reason the vulnerability is ignored (from .snyk file)."""
+    """The reason the vulnerability is ignored (from the ignore file)."""
     id_url: str = ""
-    """The URL of the vulnerability page for the main ID, empty for Snyk IDs."""
+    """The URL of the vulnerability page for the main ID, empty when the database has no page."""
     fix_skipped: str = ""
     """The reason the automatic fix of this package was skipped, empty when none was planned."""
 
@@ -170,14 +172,14 @@ def _vulnerability_status(
     reason: str = "",
     fix_skipped: str = "",
 ) -> _VulnerabilityStatus:
-    """Convert a Snyk vulnerability to the data stored in the output."""
+    """Convert a vulnerability to the data stored in the output."""
     return _VulnerabilityStatus(
         file=vulnerability.file,
         package_name=vulnerability.package_name,
         package_version=vulnerability.package_version,
         package_manager=vulnerability.package_manager,
         severity=vulnerability.severity,
-        snyk_id=vulnerability.snyk_id,
+        vulnerability_id=vulnerability.vulnerability_id,
         cve_ids=vulnerability.cve_ids,
         cwe_ids=vulnerability.cwe_ids,
         fixed_in=vulnerability.fixed_in,
@@ -303,7 +305,6 @@ class _EventData(BaseModel):
     """The event data."""
 
     type: str | None = None
-    snyk: bool = False
     dpkg: bool = False
     trivy_filesystem: bool = False
     trivy_published: bool = False
@@ -403,17 +404,35 @@ def _dashboard_vuln_section_versions(issue_check: module_utils.DashboardIssue) -
     return versions
 
 
+_VULNERABILITY_ID_URL_PREFIXES = {
+    "CVE-": "https://nvd.nist.gov/vuln/detail/",
+    "GHSA-": "https://github.com/advisories/",
+}
+"""URL prefixes of the reference databases of the vulnerability ID prefixes."""
+
+
+def _vulnerability_reference_url(vulnerability_id: str) -> str:
+    """Build the URL of the reference page of a vulnerability ID from its prefix, empty when unknown."""
+    for prefix, url_prefix in _VULNERABILITY_ID_URL_PREFIXES.items():
+        if vulnerability_id.startswith(prefix):
+            return url_prefix + vulnerability_id
+    return ""
+
+
 def _vulnerability_identifiers(vulnerability: audit_utils.VulnerabilityData) -> list[str]:
     """Build the markdown links to the CVE and database pages of a vulnerability."""
-    if vulnerability.id_url:
-        return [
-            *[f"[{cve_id}](https://nvd.nist.gov/vuln/detail/{cve_id})" for cve_id in vulnerability.cve_ids],
-            f"[{vulnerability.snyk_id}]({vulnerability.id_url})",
-        ]
-    return [
-        *[f"[{cve_id}](https://nvd.nist.gov/vuln/detail/{cve_id})" for cve_id in vulnerability.cve_ids],
-        f"[{vulnerability.snyk_id}](https://security.snyk.io/vuln/{vulnerability.snyk_id})",
+    identifiers = [
+        f"[{cve_id}](https://nvd.nist.gov/vuln/detail/{cve_id})" for cve_id in vulnerability.cve_ids
     ]
+    if vulnerability.id_url:
+        identifiers.append(f"[{vulnerability.vulnerability_id}]({vulnerability.id_url})")
+    else:
+        reference_url = _vulnerability_reference_url(vulnerability.vulnerability_id)
+        if reference_url:
+            identifiers.append(f"[{vulnerability.vulnerability_id}]({reference_url})")
+        else:
+            identifiers.append(f"`{vulnerability.vulnerability_id}`")
+    return identifiers
 
 
 def _vulnerability_markdown_line(
@@ -449,10 +468,7 @@ def _fixed_vulnerabilities_markdown(
 
 def _pinned_vulnerabilities_markdown(
     pinned_vulnerabilities: dict[str, list[audit_utils.PinnedVulnerability]],
-    note: str = (
-        "The rescan still reports these vulnerabilities because Snyk builds the pip dependency tree\n"
-        "from the packages installed in the audit environment, which is not reinstalled after the fix."
-    ),
+    note: str,
 ) -> str:
     """Build the markdown list of the vulnerabilities addressed by pins added to the requirements files."""
     if not pinned_vulnerabilities:
@@ -641,22 +657,17 @@ async def _process_outdated(
             raise
 
 
-async def _process_snyk_dpkg(
+async def _process_dpkg(
     context: module.ProcessContext[configuration.AuditConfiguration, _EventData],
     issue_check: module_utils.DashboardIssue,
     intermediate_status: _IntermediateStatus,
 ) -> tuple[list[str], bool]:
+    """Update the dpkg package versions of a branch to trigger a rebuild with the fixes."""
     short_message: list[str] = []
     success = True
-    output_tool = _TransversalStatusTool()
-
-    key = f"Undefined {context.module_event_data.version}"
-    new_branch = f"ghci/audit/{context.module_event_data.type}/{context.module_event_data.version}"
-    if context.module_event_data.type == "snyk":
-        key = f"Snyk check/fix {context.module_event_data.version}"
-    if context.module_event_data.type == "dpkg":
-        key = f"Dpkg {context.module_event_data.version}"
     branch: str = cast("str", context.module_event_data.version)
+    key = f"Dpkg {branch}"
+    new_branch = f"ghci/audit/dpkg/{branch}"
 
     async with module_utils.GIT_WORKTREE_CACHE.working_tree(
         context.github_project,
@@ -665,7 +676,7 @@ async def _process_snyk_dpkg(
         local_config: configuration.AuditConfiguration = {}
 
         ghci_config_path = cwd / ".github" / "ghci.yaml"
-        if context.module_event_data.type in ("snyk", "dpkg") and await ghci_config_path.exists():
+        if await ghci_config_path.exists():
             async with await ghci_config_path.open("r", encoding="utf-8") as file:
                 local_config = yaml.load(
                     await file.read(),
@@ -676,158 +687,20 @@ async def _process_snyk_dpkg(
             context.service_url,
             f"logs/{context.job_id}",
         )
-        if context.module_event_data.type == "snyk":
-            async with _SNYK_LOCK:
-                python_version = await _get_branch_python_version(cwd)
 
-                env = await _use_python_version(python_version, cwd) if python_version else os.environ.copy()
+        body_md = "Update dpkg packages"
 
-                (
-                    result,
-                    short_message,
-                    new_success,
-                    file_vulnerabilities,
-                    fixed_vulns,
-                    pinned_vulns,
-                ) = await audit_utils.snyk(
-                    branch,
-                    context.github_project.owner,
-                    context.github_project.repository,
-                    context.module_config,
-                    local_config,
-                    context.module_config.get("snyk", {}),
-                    local_config.get("snyk", {}),
-                    logs_url,
-                    env,
-                    cwd,
-                    python_version,
-                )
-
-                # Run a second Snyk JSON test with --ignore-policy to find ignored vulnerabilities
-                ignored_vulns: dict[str, list[audit_utils.VulnerabilityData]] = {}
-                all_file_vulns = await audit_utils.snyk_test_ignored(
-                    branch,
-                    context.module_config.get("snyk", {}),
-                    local_config.get("snyk", {}),
-                    env,
-                    cwd,
-                )
-
-                # Build a set of (snyk_id, package_version, file) for non-ignored vulns
-                non_ignored_keys: set[tuple[str, str, str]] = set()
-                for file_name, vulns in file_vulnerabilities.items():
-                    for vuln in vulns:
-                        non_ignored_keys.add((vuln.snyk_id, vuln.package_version, file_name))
-
-                # Find vulns present in all but not in non-ignored → these are ignored
-                for file_name, vulns in all_file_vulns.items():
-                    for vuln in vulns:
-                        vuln_key = (vuln.snyk_id, vuln.package_version, file_name)
-                        if vuln_key not in non_ignored_keys:
-                            ignored_vulns.setdefault(file_name, []).append(vuln)
-
-                # Parse .snyk files for ignore reasons
-                snyk_ignore_reasons: dict[str, str] = {}
-                snyk_files = await audit_utils.find_snyk_files(cwd)
-                for snyk_file in snyk_files:
-                    reasons = await audit_utils.parse_snyk_ignore_reasons(snyk_file)
-                    snyk_ignore_reasons.update(reasons)
-
-            body_md = _fixed_vulnerabilities_markdown(fixed_vulns)
-            pinned_md = _pinned_vulnerabilities_markdown(pinned_vulns)
-            if pinned_md:
-                if body_md:
-                    body_md += "\n\n"
-                body_md += pinned_md
-            # The raw fix output is not embedded in the body anymore, it is written to the job logs.
-            success &= new_success
-            output_tool = await _process_error(
-                context,
-                key,
-                issue_check,
-                [{"title": m.title, "children": [m.to_html("no-title")]} for m in result],
-                ", ".join(short_message),
-            )
-            # Remove old vulnerability section (both old comment format and new format)
-            if not _remove_dashboard_vuln_section(issue_check, branch):
-                # Remove all str entries (vulnerability lines, separators, module data)
-                issue_check.issue = [item for item in issue_check.issue if not isinstance(item, str)]
-
-            # Apply filtering and build new dashboard section
-            snyk_config = context.module_config.get("snyk", {})
-            local_snyk_config = local_config.get("snyk", {})
-            excluded_files = audit_utils.get_excluded_files(snyk_config, local_snyk_config)
-            excluded_patterns = [re.compile(p) for p in excluded_files]
-            dashboard_threshold = audit_utils.get_severity_config(
-                snyk_config,
-                local_snyk_config,
-                "dashboard-severity-threshold",
-                configuration.SNYK_DASHBOARD_SEVERITY_THRESHOLD_DEFAULT,
-            )
-            min_dashboard_severity = audit_utils.SEVERITY_ORDER.get(dashboard_threshold, 1)
-
-            # Filter vulnerabilities by excluded files and thresholds
-            filtered_vulns: dict[str, list[audit_utils.VulnerabilityData]] = {}
-            for file_name, vulns in file_vulnerabilities.items():
-                if any(p.search(file_name) for p in excluded_patterns):
-                    continue
-                for vuln in vulns:
-                    vuln_severity = audit_utils.SEVERITY_ORDER.get(vuln.severity, 0)
-                    if vuln_severity >= min_dashboard_severity:
-                        filtered_vulns.setdefault(file_name, []).append(vuln)
-
-            vuln_data = {
-                file_name: [_vulnerability_status(vuln) for vuln in vulns]
-                for file_name, vulns in sorted(filtered_vulns.items())
-            }
-            ignored_data = {
-                file_name: [
-                    _vulnerability_status(vuln, snyk_ignore_reasons.get(vuln.snyk_id, "No reason provided"))
-                    for vuln in vulns
-                ]
-                for file_name, vulns in sorted(ignored_vulns.items())
-            }
-            output_renderer_data = _OutputRendererData(
-                branch=branch,
-                vulnerabilities=vuln_data,
-                ignored_vulnerabilities=ignored_data,
+        if (
+            await (cwd / "ci" / "dpkg-versions.yaml").exists()
+            or await (cwd / ".github" / "dpkg-versions.yaml").exists()
+        ):
+            await audit_utils.dpkg(
+                context.module_config.get("dpkg", {}),
+                local_config.get("dpkg", {}),
+                cwd,
             )
 
-            # Create output for vulnerabilities, even when everything was fixed,
-            # to have a stable output URL to link in the pull request body.
-            output_name = f"snyk-{branch}"
-            await module_utils.add_output(
-                context,
-                f"Snyk summary report {branch}",
-                output_name,
-                "github_app_geo_project:module/audit/output.html",
-                status=models.OutputStatus.SUCCESS,
-                renderer_data=output_renderer_data,
-            )
-            output_tool.output_url = urllib.parse.urljoin(
-                context.service_url,
-                f"output/{context.github_project.owner}/{context.github_project.repository}/{output_name}",
-            )
-            message: module_utils.Message = module_utils.HtmlMessage(
-                f"<a href='{output_tool.output_url}'>Output</a>",
-            )
-            message.title = "Output URL"
-            _LOGGER.debug(message)
-
-        if context.module_event_data.type == "dpkg":
-            body_md = "Update dpkg packages"
-
-            if (
-                await (cwd / "ci" / "dpkg-versions.yaml").exists()
-                or await (cwd / ".github" / "dpkg-versions.yaml").exists()
-            ):
-                await audit_utils.dpkg(
-                    context.module_config.get("dpkg", {}),
-                    local_config.get("dpkg", {}),
-                    cwd,
-                )
-
-        body_md = _finalize_pull_request_body(body_md, logs_url, output_tool.output_url)
+        body_md = _finalize_pull_request_body(body_md, logs_url, None)
 
         new_success, pr_messages, pull_request_url = await _create_pull_request_if_changes(
             branch,
@@ -850,11 +723,67 @@ async def _process_snyk_dpkg(
         summary=transversal_message,
         status="success" if success else "error",
         logs_url=logs_url,
-        output_url=output_tool.output_url,
         pull_request_url=pull_request_url,
     )
 
     return short_message, success
+
+
+async def _process_config_migration(
+    context: module.ProcessContext[configuration.AuditConfiguration, _EventData],
+) -> tuple[list[str], bool]:
+    """
+    Open a pull request removing the configuration of the audit features that no longer exist.
+
+    The keys listed in `_REMOVED_CONFIG_KEYS` are removed from the `audit` section of the
+    `.github/ghci.yaml` file of the default branch. They are ignored at runtime, but the pull
+    request keeps the repository configurations clean.
+    """
+    default_branch = await context.github_project.default_branch()
+    async with module_utils.GIT_WORKTREE_CACHE.working_tree(
+        context.github_project,
+        default_branch,
+    ) as cwd:
+        ghci_config_path = cwd / ".github" / "ghci.yaml"
+        if not await ghci_config_path.exists():
+            return [], True
+
+        async with await ghci_config_path.open("r", encoding="utf-8") as file:
+            config = yaml.load(await file.read(), Loader=yaml.SafeLoader)
+        audit_config = config.get("audit") if isinstance(config, dict) else None
+        if not isinstance(audit_config, dict) or not any(key in audit_config for key in _REMOVED_CONFIG_KEYS):
+            return [], True
+
+        async with editor.EditYAML(
+            ghci_config_path,
+            add_pre_commit_configuration_if_modified=False,
+            run_pre_commit=False,
+        ) as ghci_config:
+            edited_audit_config = ghci_config["audit"]
+            for key in _REMOVED_CONFIG_KEYS:
+                if key in edited_audit_config:
+                    del edited_audit_config[key]
+            if not edited_audit_config:
+                del ghci_config["audit"]
+
+        logs_url = urllib.parse.urljoin(context.service_url, f"logs/{context.job_id}")
+        body_md = (
+            "Remove the configuration of the audit features that no longer exist in GHCI "
+            f"({', '.join(f'`audit.{key}`' for key in _REMOVED_CONFIG_KEYS)}), they were "
+            "replaced by the Trivy audits and are ignored by GHCI since the removal.\n\n"
+            f"[Logs]({logs_url})"
+        )
+        success, messages, _ = await _create_pull_request_if_changes(
+            default_branch,
+            _CONFIG_MIGRATION_BRANCH,
+            _CONFIG_MIGRATION_KEY,
+            body_md,
+            context,
+            {},
+            cwd,
+            None,
+        )
+        return messages, success
 
 
 async def _process_trivy_filesystem(
@@ -909,7 +838,7 @@ async def _process_trivy_filesystem(
             # pull request that is never auto-merged: it changes the build behavior and must be reviewed.
             bootstrap_enabled = local_filesystem_config.get(
                 "auto-fix",
-                filesystem_config.get("auto-fix", configuration.AUTOMATIC_FIX0_DEFAULT),
+                filesystem_config.get("auto-fix", configuration.AUTOMATIC_FIX_DEFAULT),
             )
             if bootstrap_enabled:
                 bootstrap_changed, bootstrap_detail = await audit_utils.bootstrap_gradle_lockfile(cwd, env)
@@ -976,11 +905,11 @@ async def _process_trivy_filesystem(
         non_ignored_keys: set[tuple[str, str, str]] = set()
         for file_name, vulns in audit_result.vulnerabilities.items():
             for vuln in vulns:
-                non_ignored_keys.add((vuln.snyk_id, vuln.package_version, file_name))
+                non_ignored_keys.add((vuln.vulnerability_id, vuln.package_version, file_name))
         ignored_vulns: dict[str, list[audit_utils.VulnerabilityData]] = {}
         for file_name, vulns in all_file_vulns.items():
             for vuln in vulns:
-                if (vuln.snyk_id, vuln.package_version, file_name) not in non_ignored_keys:
+                if (vuln.vulnerability_id, vuln.package_version, file_name) not in non_ignored_keys:
                     ignored_vulns.setdefault(file_name, []).append(vuln)
 
         trivyignore_reasons: dict[str, str] = {}
@@ -1014,7 +943,7 @@ async def _process_trivy_filesystem(
 
         excluded_files = local_filesystem_config.get(
             "excluded-files",
-            filesystem_config.get("excluded-files", configuration.EXCLUDED_FILES0_DEFAULT),
+            filesystem_config.get("excluded-files", configuration.EXCLUDED_FILES_DEFAULT),
         )
         excluded_patterns = [re.compile(pattern) for pattern in excluded_files]
         dashboard_threshold = local_filesystem_config.get(
@@ -1050,7 +979,8 @@ async def _process_trivy_filesystem(
             file_name: [
                 _vulnerability_status(
                     vuln,
-                    trivyignore_reasons.get(vuln.snyk_id, "No reason provided") or "No reason provided",
+                    trivyignore_reasons.get(vuln.vulnerability_id, "No reason provided")
+                    or "No reason provided",
                 )
                 for vuln in vulns
             ]
@@ -1555,38 +1485,6 @@ async def _process_trivy_pull_request(
     )
 
 
-async def _process_snyk_code_pull_request(
-    context: module.ProcessContext[configuration.AuditConfiguration, _EventData],
-) -> module.ProcessOutput[_EventData, _IntermediateStatus]:
-    """
-    Scan the head of the pull request for code vulnerabilities (SAST) with Snyk Code.
-
-    The findings do not fail the pull request: the check run is completed with the
-    ``action_required`` conclusion (orange warning), and is red only when Snyk Code itself
-    failed to run.
-    """
-    snyk_code_config = context.module_config.get("snyk-code", {})
-    if not snyk_code_config.get("enabled", configuration.ENABLE_SNYK_CODE_PULL_REQUEST_SCAN_DEFAULT):
-        return module.ProcessOutput(
-            check_output={"summary": "Snyk Code pull request scan disabled for this repository."},
-        )
-
-    event_data_pull_request = githubkit.webhooks.parse_obj(
-        "pull_request",
-        context.github_event_data,
-    )
-    succeeded, action_required, summary = await audit_snyk_code.scan(
-        context.github_project,
-        event_data_pull_request.pull_request.number,
-        snyk_code_config,
-    )
-    return module.ProcessOutput(
-        success=succeeded,
-        action_required=action_required,
-        check_output={"summary": summary},
-    )
-
-
 async def _get_branch_python_version(cwd: anyio.Path) -> str:
     """Get the branch Python major.minor from the `.tool-versions` file, empty when not pinned."""
     tool_versions = cwd / ".tool-versions"
@@ -1775,13 +1673,13 @@ class Audit(
 
     def title(self) -> str:
         """Get the title of the module."""
-        return "Audit (Snyk/dpkg/Renovate/Trivy)"
+        return "Audit (dpkg/Renovate/Trivy)"
 
     def description(self) -> str:
         """Get the description of the module."""
         return (
-            "Audit the project with Snyk (for CVE in dependency), Trivy (for the container images "
-            "and the Python and Gradle dependencies CVEs), update the dpkg package versions to trigger a "
+            "Audit the project with Trivy (for the container images and the Python, npm and Gradle "
+            "dependencies CVEs), update the dpkg package versions to trigger a "
             "rebuild, and update the Renovate configuration"
         )
 
@@ -1831,11 +1729,6 @@ class Audit(
                         data=_EventData(type="trivy-pull-request"),
                         title=f"trivy-pull-request ({event_data_pull_request.pull_request.number})",
                     ),
-                    module.Action(
-                        priority=module.PRIORITY_STATUS,
-                        data=_EventData(type="snyk-code-pull-request"),
-                        title=f"snyk-code-pull-request ({event_data_pull_request.pull_request.number})",
-                    ),
                 ]
 
         if context.module_event_name == "push":
@@ -1882,7 +1775,6 @@ class Audit(
                         ),
                     ]
         results: list[module.Action[_EventData]] = []
-        snyk = False
         dpkg = False
         trivy_filesystem = False
         trivy_published = False
@@ -1905,8 +1797,6 @@ class Audit(
                         title="outdated",
                     ),
                 )
-            if not old_check.is_checked("snyk") and new_check.is_checked("snyk"):
-                snyk = True
             if not old_check.is_checked("dpkg") and new_check.is_checked("dpkg"):
                 dpkg = True
             if not old_check.is_checked("trivy-filesystem") and new_check.is_checked("trivy-filesystem"):
@@ -1932,17 +1822,22 @@ class Audit(
                     title="renovate",
                 )
             )
-            snyk = True
+            results.append(
+                module.Action(
+                    priority=_PRIORITY_CONFIG_MIGRATION,
+                    data=_EventData(type="config-migration"),
+                    title="config-migration",
+                )
+            )
             dpkg = True
             trivy_filesystem = True
             trivy_published = True
 
-        if dpkg or snyk or trivy_filesystem or trivy_published:
+        if dpkg or trivy_filesystem or trivy_published:
             results.append(
                 module.Action(
                     priority=_PRIORITY_FAN_OUT,
                     data=_EventData(
-                        snyk=snyk,
                         dpkg=dpkg,
                         trivy_filesystem=trivy_filesystem,
                         trivy_published=trivy_published,
@@ -1999,10 +1894,27 @@ class Audit(
         if context.module_event_data.type == "trivy-pull-request":
             return await _process_trivy_pull_request(context)
 
-        # Scan the pull request with Snyk Code, reported as an action required check,
+        # The Snyk audits have been removed, the jobs still in the queue are completed
+        # with a note instead of running the removed scans
+        # TODO(camptocamp/github-app-geo-project#1613): remove once the queue is empty of those jobs
+        if context.module_event_data.type in ("snyk", "snyk-code-pull-request"):
+            _LOGGER.info(
+                "The %s audit has been removed from GHCI, skipping the job",
+                context.module_event_data.type,
+            )
+            return module.ProcessOutput(
+                success=True,
+                check_output={"summary": f"The {context.module_event_data.type} audit has been removed."},
+            )
+
+        # Remove the configuration of the removed audit features from `.github/ghci.yaml`,
         # this job does not touch the issue dashboard
-        if context.module_event_data.type == "snyk-code-pull-request":
-            return await _process_snyk_code_pull_request(context)
+        if context.module_event_data.type == "config-migration":
+            messages, success = await _process_config_migration(context)
+            return module.ProcessOutput(
+                success=success,
+                check_output={"summary": "\n".join(messages)} if messages else {},
+            )
 
         # Handle cleanup when SECURITY.md is removed on default branch
         if context.module_event_data.type == "cleanup":
@@ -2016,13 +1928,23 @@ class Audit(
                 repo=context.github_project.repository,
             ):
                 branch_name = branch.name
-                for key_prefix in ["snyk", "dpkg", "renovate", "trivy-filesystem", "trivy-gradle-lock"]:
+                # The `ghci/audit/snyk/*` branches of every version are leftovers
+                # of the removed Snyk audit
+                # TODO(camptocamp/github-app-geo-project#1613): remove once all the Snyk audit branches are deleted
+                if branch_name.startswith("ghci/audit/snyk/"):
+                    _LOGGER.debug("Closing pull requests for branch %s", branch_name)
+                    await module_utils.close_pull_request_issues(
+                        branch_name,
+                        f"Audit Snyk check/fix {branch_name.split('/', 3)[-1]}",
+                        context.github_project,
+                    )
+                    cleaned.append(f"branch and pull requests of `{branch_name}`")
+                for key_prefix in ["dpkg", "renovate", "trivy-filesystem", "trivy-gradle-lock"]:
                     if branch_name.startswith(f"ghci/audit/{key_prefix}/"):
                         version = branch_name.split("/", 3)[-1]
                         if version not in known_versions:
                             _LOGGER.debug("Closing pull requests for branch %s", branch_name)
                             issue_message = {
-                                "snyk": f"Audit Snyk check/fix {version}",
                                 "dpkg": f"Audit Dpkg {version}",
                                 "renovate": f"Audit Cleanup Renovate configuration for version {version}",
                                 "trivy-filesystem": f"Audit {_TRIVY_FILESYSTEM_KEY} {version}",
@@ -2046,14 +1968,19 @@ class Audit(
             ):
                 issue_title: str = issue.title
                 issue_version: str | None = None
+                # The `Snyk check/fix` issues of every version are leftovers
+                # of the removed Snyk audit
+                # TODO(camptocamp/github-app-geo-project#1613): remove once all the Snyk audit issues are closed
+                legacy_snyk_issue = False
                 for key_prefix in ["Snyk check/fix", "Dpkg", _TRIVY_FILESYSTEM_KEY]:
                     prefix = f"Pull request Audit {key_prefix} "
                     if issue_title.startswith(prefix):
                         issue_version = issue_title[len(prefix) :].split(" ", 1)[0]
+                        legacy_snyk_issue = key_prefix == "Snyk check/fix"
                         break
                 if issue_version is None and issue_title.startswith(renovate_issue_prefix):
                     issue_version = issue_title[len(renovate_issue_prefix) :].split(" ", 1)[0]
-                if issue_version is not None and issue_version not in known_versions:
+                if issue_version is not None and (legacy_snyk_issue or issue_version not in known_versions):
                     _LOGGER.debug("Closing issue %s", issue.html_url)
                     await context.github_project.aio_github.rest.issues.async_update(
                         owner=context.github_project.owner,
@@ -2063,7 +1990,7 @@ class Audit(
                     )
                     cleaned.append(f"issue #{issue.number} ({issue_title})")
 
-            # Remove the Snyk outputs of versions that are not supported anymore
+            # Remove the outputs of versions that are not supported anymore
             outputs_result = await context.session.execute(
                 sqlalchemy.select(models.Output).where(
                     models.Output.owner == context.github_project.owner,
@@ -2071,7 +1998,14 @@ class Audit(
                 )
             )
             for output in outputs_result.scalars():
-                for output_prefix in ("snyk-", "trivy-images-", "trivy-published-", "trivy-filesystem-"):
+                # The `snyk-*` outputs of every version are leftovers of the removed Snyk audit
+                # TODO(camptocamp/github-app-geo-project#1613): remove once all the Snyk outputs are deleted
+                if output.name.startswith("snyk-"):
+                    _LOGGER.debug("Deleting output %s", output.name)
+                    await context.session.delete(output)
+                    cleaned.append(f"output `{output.name}`")
+                    continue
+                for output_prefix in ("trivy-images-", "trivy-published-", "trivy-filesystem-"):
                     if not output.name.startswith(output_prefix):
                         continue
                     # The `trivy-images-<branch>--<image slug>` detail pages belong to their branch
@@ -2082,24 +2016,6 @@ class Audit(
                         cleaned.append(f"output `{output.name}`")
                         break
             await context.session.commit()
-
-            # Remove the Snyk projects of the references that are not supported anymore,
-            # emptying a reference makes it disappear from the Snyk UI
-            snyk_reports, snyk_success = await audit_utils.snyk_cleanup_removed_references(
-                context.github_project.owner,
-                context.github_project.repository,
-                known_versions,
-            )
-            cleaned.extend(snyk_reports)
-
-            # Remove the Snyk projects that were not re-monitored for too long,
-            # independently of the monitor runs result
-            stale_reports, stale_success = await audit_utils.snyk_cleanup_stale_projects_by_age(
-                context.github_project.owner,
-                context.github_project.repository,
-            )
-            cleaned.extend(stale_reports)
-            snyk_success &= stale_success
 
             if not known_versions:
                 # Clear all checks from dashboard
@@ -2112,21 +2028,16 @@ class Audit(
             summary_parts = []
             if cleaned:
                 summary_parts.append(f"{len(cleaned)} leftover(s) removed")
-            if not snyk_success:
-                summary_parts.append("Snyk API error(s)")
             if summary_parts:
                 summary = ", ".join(summary_parts)
-                text_items = [*cleaned]
-                if not snyk_success:
-                    text_items.append("Snyk API error(s), see the logs")
-                check_text: str | None = "\n".join(f"- {item}" for item in text_items)
+                check_text: str | None = "\n".join(f"- {item}" for item in cleaned)
             else:
                 summary = "Everything is clean"
                 check_text = None
             intermediate_status.status.types[_CLEANUP] = _TransversalStatusTool(
                 name=_CLEANUP,
                 summary=summary,
-                status="success" if snyk_success else "error",
+                status="success",
                 logs_url=logs_url,
             )
             return module.ProcessOutput(
@@ -2163,18 +2074,10 @@ class Audit(
         else:
             issue_check.remove_check("outdated")
 
-        if security_file is not None and context.module_config.get("snyk", {}).get(
-            "enabled",
-            configuration.ENABLE_SNYK_DEFAULT,
-        ):
-            issue_check.add_check(
-                "snyk",
-                "Check security vulnerabilities with Snyk",
-                checked=False,
-            )
-            key_starts.append("Snyk check/fix ")
-        else:
-            issue_check.remove_check("snyk")
+        # The Snyk audit has been removed, keep removing the legacy dashboard check
+        # until all the dashboard issues have been updated
+        # TODO(camptocamp/github-app-geo-project#1613): remove once the checks are gone
+        issue_check.remove_check("snyk")
 
         filesystem_settings = context.module_config.get("trivy", {}).get("filesystem", {})
         if security_file is not None and filesystem_settings.get(
@@ -2381,8 +2284,9 @@ class Audit(
             if trivy_published:
                 all_key_starts.append(f"{_TRIVY_PUBLISHED_KEY} {default_branch}")
 
-            # Remove the legacy dashboard vulnerability sections of versions that are not supported anymore
-            for version in sorted(_dashboard_vuln_section_versions(issue_check) - set(mapped_versions)):
+            # Remove the legacy dashboard vulnerability sections, they were created by the
+            # removed Snyk audit and are not created anymore
+            for version in sorted(_dashboard_vuln_section_versions(issue_check)):
                 _LOGGER.debug("Removing the dashboard vulnerability section of version %s", version)
                 _remove_dashboard_vuln_section(issue_check, version)
 
@@ -2400,20 +2304,6 @@ class Audit(
                 )
             ]
             for version in mapped_versions:
-                if context.module_event_data.snyk and context.module_config.get(
-                    "snyk",
-                    {},
-                ).get(
-                    "enabled",
-                    configuration.ENABLE_SNYK_DEFAULT,
-                ):
-                    actions.append(
-                        module.Action(
-                            priority=_PRIORITY_SNYK,
-                            data=_EventData(type="snyk", version=version),
-                            title=f"snyk ({version})",
-                        ),
-                    )
                 if context.module_event_data.dpkg and context.module_config.get(
                     "dpkg",
                     {},
@@ -2487,7 +2377,7 @@ class Audit(
                 intermediate_status,
             )
         else:
-            short_message, success = await _process_snyk_dpkg(
+            short_message, success = await _process_dpkg(
                 context,
                 issue_check,
                 intermediate_status,

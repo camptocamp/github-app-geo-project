@@ -73,8 +73,8 @@ def _make_queue_job() -> models.Queue:
     job.priority = 30
     job.github_event_name = "event"
     job.github_event_data = {"type": "event", "name": "daily"}
-    job.module_event_name = "snyk (1.21)"
-    job.module_event_data = {"type": "snyk", "version": "1.21"}
+    job.module_event_name = "dpkg (1.21)"
+    job.module_event_data = {"type": "dpkg", "version": "1.21"}
     return job
 
 
@@ -127,7 +127,7 @@ async def test_apply_jobs_unique_on_skip_conflicting_job() -> None:
     assert "ghci.queue.module = 'audit'" in sql
     assert "ghci.queue.owner = 'camptocamp'" in sql
     assert "ghci.queue.repository = 'geo-project'" in sql
-    assert "ghci.queue.module_event_name = 'snyk (1.21)'" in sql
+    assert "ghci.queue.module_event_name = 'dpkg (1.21)'" in sql
     github_project.aio_github.rest.checks.async_update.assert_awaited_once_with(
         owner="camptocamp",
         repo="geo-project",
@@ -202,7 +202,7 @@ async def test_complete_check_run_does_not_retry_other_errors() -> None:
 def _make_check_name_module(check_name_per_action: bool) -> MagicMock:
     """Create a module mock for the check name tests."""
     current_module = MagicMock()
-    current_module.title.return_value = "Audit (Snyk/dpkg/Renovate)"
+    current_module.title.return_value = "Audit (dpkg/Renovate/Trivy)"
     current_module.check_name_per_action.return_value = check_name_per_action
     return current_module
 
@@ -211,8 +211,8 @@ def test_check_name_default() -> None:
     """Without opt-in the check name keeps the historical format."""
     job = _make_queue_job()
 
-    assert utils.check_name(_make_check_name_module(False), job) == "Audit (Snyk/dpkg/Renovate): event"
-    assert utils.check_output_title(_make_check_name_module(False), job) == "Audit (Snyk/dpkg/Renovate)"
+    assert utils.check_name(_make_check_name_module(False), job) == "Audit (dpkg/Renovate/Trivy): event"
+    assert utils.check_output_title(_make_check_name_module(False), job) == "Audit (dpkg/Renovate/Trivy)"
 
 
 def test_check_name_per_action() -> None:
@@ -223,11 +223,11 @@ def test_check_name_per_action() -> None:
 
     assert (
         utils.check_name(_make_check_name_module(True), job)
-        == "Audit (Snyk/dpkg/Renovate) - repo_event - dpkg (4.0)"
+        == "Audit (dpkg/Renovate/Trivy) - repo_event - dpkg (4.0)"
     )
     assert (
         utils.check_output_title(_make_check_name_module(True), job)
-        == "Audit (Snyk/dpkg/Renovate) - dpkg (4.0)"
+        == "Audit (dpkg/Renovate/Trivy) - dpkg (4.0)"
     )
 
 
@@ -237,5 +237,5 @@ def test_check_name_per_action_same_event_name() -> None:
     job.github_event_name = "dashboard"
     job.module_event_name = "dashboard"
 
-    assert utils.check_name(_make_check_name_module(True), job) == "Audit (Snyk/dpkg/Renovate) - dashboard"
-    assert utils.check_output_title(_make_check_name_module(True), job) == "Audit (Snyk/dpkg/Renovate)"
+    assert utils.check_name(_make_check_name_module(True), job) == "Audit (dpkg/Renovate/Trivy) - dashboard"
+    assert utils.check_output_title(_make_check_name_module(True), job) == "Audit (dpkg/Renovate/Trivy)"

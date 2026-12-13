@@ -1,12 +1,18 @@
 # Changelog
 
+## 2026-12-13
+
+### Removed
+
+- **Audit**: The Snyk integration is removed from the audit module. The `snyk (<version>)` dependency check/fix jobs, the `audit.snyk` and `audit.snyk-code` configuration, the `Snyk check/fix <version>` dashboard entries and their `/output/<owner>/<repository>/snyk-<version>` pages, the Snyk cloud monitoring and its REST API cleanup, and the `snyk-code-pull-request (<number>)` check are all gone. The dependency vulnerabilities are fully covered by the Trivy dependencies audit (`trivy-filesystem`, already replacing the Snyk auto-fix), the pull request code is still scanned by the Trivy `trivy-pull-request` check (secrets and misconfigurations), and the container images by `trivy` / `trivy-published`. This drops the Snyk coverage of ecosystems that Trivy does not fix without a lock file (a `snyk` binary and the `SNYK_TOKEN` are no longer used by the worker image). The module check title becomes `Audit (dpkg/Renovate/Trivy)` (was `Audit (Snyk/dpkg/Renovate/Trivy)`), required status checks should be updated accordingly.
+
+- **Audit**: A new `config-migration` job (spawned by the `daily` event) opens an auto-merged pull request removing the `audit.snyk` and `audit.snyk-code` keys from the `.github/ghci.yaml` file of the repositories that still configure them; the keys are ignored at runtime since the removal, so no repository breaks in the meantime.
+
 ## 2026-12-11
 
 ### Added
 
 - **Audit**: The Trivy dependencies audit (`trivy-filesystem`) now also scans and fixes the default branch when a `SECURITY.md` is present: the default (development) branch is generally not listed in `SECURITY.md`, its dependencies were not audited. The fixes are pushed to the `ghci/audit/trivy-filesystem/<default branch>` branch with auto-merge enabled, and the branch gets its `code` line on the `/dashboard/audit` overview like the stabilization branches.
-
-- **Audit**: New Snyk Code (SAST) pull request check: every `opened`, `reopened` or `synchronize` pull request event spawns a `snyk-code-pull-request (<number>)` job that runs `snyk code test --json` on the head of the pull request and reports the code vulnerabilities (severity, rule, file, line, message) in the check run summary. The findings do not fail the pull request: the check run is completed with the `action_required` conclusion (orange warning), red only when Snyk Code itself failed to run. All the severities are reported by default; configurable with `audit.snyk-code.enabled` (default `true`), `audit.snyk-code.severity-threshold` (default `low`) and `audit.snyk-code.test-arguments` in `.github/ghci.yaml`. Snyk Code must be enabled on the Snyk organization.
 
 ### Changed
 

@@ -5,8 +5,8 @@ This application will manage:
 - The Changelog in the release
 - The Backports
 - The pull request checks
-- Scanning the pull requests with Trivy (secrets and misconfigurations, as a warning) and Snyk Code (code vulnerabilities, as a warning)
-- Auditing the dependencies (Snyk, Trivy) and scanning the container images with Trivy (the ArgoCD application images and the images published by the repository)
+- Scanning the pull requests with Trivy (secrets and misconfigurations, as a warning)
+- Auditing the dependencies and scanning the container images with Trivy (the ArgoCD application images and the images published by the repository)
 - Adding useful links into the pull request
 - Manage auto review and auto merge of pull requests
 - Workflow trigger between repository

@@ -1,11 +1,8 @@
 A module that does some audit stuff on the project:
 
-- Check for critical vulnerabilities (Snyk)
 - Check and fix the Python, npm and Gradle (Java) dependency vulnerabilities (Trivy)
   - On the stabilization branches and on the default branch
   - Create a pull request for the auto fixable issues
-  - Create an issue if the pull request is open for more than 5 days
-- Create a pull request for auto fixable issues (Snyk, disabled by default, see `snyk.auto-fix`)
   - Create an issue on error
   - Create an issue if the pull request is open for more than 5 days
 - Create a pull request with the updated version in the `ci/dpkg.yaml` files
@@ -17,18 +14,17 @@ A module that does some audit stuff on the project:
   - Resolve the published tags to their digest and scan each image once, listing the equivalent tags
 - Scan the pull request code for secrets and misconfigurations (Trivy)
   - Report the findings as an action required check on the pull request
-- Scan the pull request code for code vulnerabilities (Snyk Code, SAST)
-  - Report the findings as an action required check on the pull request
+- Remove the configuration of the audit features that no longer exist (pull request on the
+  repositories that still configure them in `.github/ghci.yaml`)
 
-The dependency CVEs are checked with Snyk, and the Python and npm dependency CVEs with Trivy, which
-also fixes them. The container images used by the ArgoCD applications of the deployment repositories
-(`argocd-gs-gmf-apps`, `argocd-gs-ugsp-apps`) are discovered by rendering the Helm charts and
-scanned with Trivy. The container images published by a repository are discovered from its
-`.github/publish.yaml` publishing configuration, resolved to their manifest digest and scanned with
-Trivy. The pull requests are scanned with Trivy, only for the secrets and the configuration files
-misconfigurations, not for the dependency vulnerabilities (which are handled by the Trivy
-dependencies audit and Snyk on the stabilization branches and the default branch), and with
-Snyk Code for the code vulnerabilities (SAST).
+The Python, npm and Gradle dependency CVEs are checked and fixed with Trivy. The container images
+used by the ArgoCD applications of the deployment repositories (`argocd-gs-gmf-apps`,
+`argocd-gs-ugsp-apps`) are discovered by rendering the Helm charts and scanned with Trivy. The
+container images published by a repository are discovered from its `.github/publish.yaml` publishing
+configuration, resolved to their manifest digest and scanned with Trivy. The pull requests are
+scanned with Trivy, only for the secrets and the configuration files misconfigurations, not for the
+dependency vulnerabilities (which are handled by the Trivy dependencies audit on the stabilization
+branches and the default branch).
 
 The result will be put in the transversal dashboard.
 
@@ -37,101 +33,60 @@ The result will be put in the transversal dashboard.
 This module will be triggered by the `daily` event.
 
 It also reacts to `pull_request` events with action `closed` to close related issues,
-and with the actions `opened`, `reopened` and `synchronize` to scan the pull request with Trivy
-and Snyk Code.
+and with the actions `opened`, `reopened` and `synchronize` to scan the pull request with Trivy.
 When `SECURITY.md` is changed on a `push` to the default branch, it also triggers the same `Renovate` workflow as the `daily` event.
 
 ### Job deduplication
 
-To avoid piling up redundant audits, at most one audit job per type and branch can wait in the queue (`new` status) for a given repository: when a new matching job is queued, the previous similar jobs in `new` status are replaced (marked as `skipped`). For example, only one `snyk (1.21)` job at a time; the jobs to close the related issues and the Trivy and Snyk Code pull request scans are deduplicated per pull request.
+To avoid piling up redundant audits, at most one audit job per type and branch can wait in the queue (`new` status) for a given repository: when a new matching job is queued, the previous similar jobs in `new` status are replaced (marked as `skipped`). For example, only one `dpkg (1.21)` job at a time; the jobs to close the related issues and the Trivy pull request scans are deduplicated per pull request.
 
 ### Job priorities
 
 The lower the priority number, the sooner the job is processed. The priorities are ordered to run the shortest jobs first, to not block the fast jobs behind the slower audit scans:
 
-| Job                                 | Priority                | Value |
-| ----------------------------------- | ----------------------- | ----- |
-| `trivy-pull-request (<number>)`     | `PRIORITY_STATUS`       | 10    |
-| `snyk-code-pull-request (<number>)` | `PRIORITY_STATUS`       | 10    |
-| `close-pull-request-issues`         | `PRIORITY_STANDARD`     | 30    |
-| `cleanup`                           | `PRIORITY_STANDARD + 1` | 31    |
-| `outdated`                          | `PRIORITY_STANDARD + 2` | 32    |
-| `renovate`                          | `PRIORITY_STANDARD + 3` | 33    |
-| Snyk/dpkg/Trivy fan-out             | `PRIORITY_CRON`         | 40    |
-| `renovate (<version>)`              | `PRIORITY_CRON + 1`     | 41    |
-| `dpkg (<version>)`                  | `PRIORITY_CRON + 2`     | 42    |
-| `snyk (<version>)`                  | `PRIORITY_CRON + 3`     | 43    |
-| `trivy (<branch>)`                  | `PRIORITY_CRON + 4`     | 44    |
-| `trivy-published (<branch>)`        | `PRIORITY_CRON + 5`     | 45    |
-| `trivy-filesystem (<branch>)`       | `PRIORITY_CRON + 6`     | 46    |
+| Job                             | Priority                | Value |
+| ------------------------------- | ----------------------- | ----- |
+| `trivy-pull-request (<number>)` | `PRIORITY_STATUS`       | 10    |
+| `close-pull-request-issues`     | `PRIORITY_STANDARD`     | 30    |
+| `cleanup`                       | `PRIORITY_STANDARD + 1` | 31    |
+| `outdated`                      | `PRIORITY_STANDARD + 2` | 32    |
+| `renovate`                      | `PRIORITY_STANDARD + 3` | 33    |
+| `config-migration`              | `PRIORITY_STANDARD + 4` | 34    |
+| Dpkg/Trivy fan-out              | `PRIORITY_CRON`         | 40    |
+| `renovate (<version>)`          | `PRIORITY_CRON + 1`     | 41    |
+| `dpkg (<version>)`              | `PRIORITY_CRON + 2`     | 42    |
+| `trivy (<branch>)`              | `PRIORITY_CRON + 4`     | 44    |
+| `trivy-published (<branch>)`    | `PRIORITY_CRON + 5`     | 45    |
+| `trivy-filesystem (<branch>)`   | `PRIORITY_CRON + 6`     | 46    |
 
-The `snyk (<version>)`, `trivy (<branch>)`, `trivy-published (<branch>)` and `trivy-filesystem (<branch>)`
-jobs are the slowest and are serialized (`_SNYK_LOCK`, `_TRIVY_LOCK`, shared by the three Trivy jobs),
+The `trivy (<branch>)`, `trivy-published (<branch>)` and `trivy-filesystem (<branch>)`
+jobs are the slowest and are serialized (`_TRIVY_LOCK`, shared by the three Trivy jobs),
 that is why they have the highest priority numbers. The `trivy-pull-request (<number>)` jobs are
 serialized by their own lock too (`_TRIVY_PULL_REQUEST_LOCK`), but they keep the fast
 `PRIORITY_STATUS` value because they are pull request checks: they can safely overlap with the daily
 scans as `trivy fs` and `trivy config` use the memory scan cache, the shared vulnerability database is
 opened read-only, and the concurrent `trivy image` subprocesses of the daily scans are themselves
-serialized by `_TRIVY_IMAGE_LOCK`. The `snyk-code-pull-request (<number>)` jobs are serialized by
-their own lock (`_SNYK_CODE_PULL_REQUEST_LOCK`) and keep the fast `PRIORITY_STATUS` value too:
-Snyk Code is a static analysis of the source files, it does not share the Trivy cache nor install
-the dependencies.
+serialized by `_TRIVY_IMAGE_LOCK`.
 
 ### Other files used by the module
 
 - [`SECURITY.md`](https://github.com/camptocamp/c2cciutils/wiki/SECURITY.md) from the default branch to get the stabilization branches.
 - `.tools-version` on the stabilization branch to get the used minor Python version. The matching `pyenv` Python version is lazily installed at runtime if missing.
-- `.nvmrc`, `.node-version` or `.tool-versions` (`nodejs` entry, in this order of precedence) on the stabilization branch to get the pinned Node.js version. The matching Node.js version is lazily installed at runtime with `fnm` if missing, and used for `snyk fix` and `npm audit fix`. Without any version file, or if the installation fails, the Node.js version of the Docker image is used.
-- `gradlew` on the stabilization branch to get the Gradle version. The Java version used to run Gradle is the one of the `java-path-for-gradle` configuration mapping when it defines the Gradle minor version, otherwise the newest installed OpenJDK compatible with that Gradle version (Gradle 8.x → Java 21, 7.x → Java 17, 6.x → Java 11, looked up in `/usr/lib/jvm`), otherwise the system default Java.
+- `.nvmrc`, `.node-version` or `.tool-versions` (`nodejs` entry, in this order of precedence) on the stabilization branch to get the pinned Node.js version. The matching Node.js version is lazily installed at runtime with `fnm` if missing, and used for `npm audit fix`. Without any version file, or if the installation fails, the Node.js version of the Docker image is used.
+- `gradlew` on the stabilization branch to get the Gradle version. The Java version used to run Gradle is the newest installed OpenJDK compatible with that Gradle version (Gradle 8.x → Java 21, 7.x → Java 17, 6.x → Java 11, looked up in `/usr/lib/jvm`), otherwise the system default Java.
 - `.trivyignore` and `.trivyignore.yaml` on the stabilization branch, the ignore policies read natively by the Trivy dependencies scan; the `reason` and `expire` fields of the YAML entries are displayed on the output page.
 - `.github/ghci.yaml` on the stabilization branch to get some branch-specific configuration.
 
 ### Functionality Details
 
-#### Vulnerability Scanning
-
-The module uses Snyk to scan for vulnerabilities in project dependencies. It focuses on identifying critical security issues that need immediate attention. The scan results are aggregated and reported in the transversal dashboard.
-
-#### Automatic Fix Pull Requests
-
-When Snyk identifies vulnerabilities that can be automatically fixed, the module creates a pull request with the necessary changes. This helps maintain project security by streamlining the remediation process.
-
-The automatic fixes are disabled by default (`snyk.auto-fix` is `false`): the Python and npm
-dependency fixes are done by the Trivy dependencies audit (see below), and the fixable
-vulnerabilities found by Snyk are only reported. Setting `snyk.auto-fix` to `true` restores the
-`snyk fix` and `npm audit fix` commands, the file changes and the pull requests. As for the other
-Snyk options, it can be set globally in the `.github/ghci.yaml` file of the default branch, or for
-a single stabilization branch in its own `.github/ghci.yaml` file, where it takes precedence.
-
-The pull request body contains:
-
-- A `Fixed vulnerabilities` section listing the vulnerabilities that were fixed by this run, with their severity, package and version, target file, links to the CVE (`nvd.nist.gov`) and to the Snyk vulnerability page, and the version they are fixed in. The list is the difference between the `snyk test --json` scan done before `snyk fix`/`npm audit fix` and the one done after them.
-- A `Fixes applied (pins added to requirements files)` section listing the vulnerabilities addressed by a version pin that the fix added to a requirements file, with the same line format plus the pinned version. The rescan cannot confirm these fixes: Snyk builds the pip dependency tree from the packages installed in the audit environment, which is not reinstalled after the fix. The list is derived from the `git diff` taken after the fix commands and matched with the scan done before the fix by target file, package name (normalized as defined by PEP 503) and pinned version; the vulnerabilities already confirmed fixed by the rescan are excluded to not report them twice.
-- The raw output of the fix commands (`snyk fix`, `npm audit fix`) in a collapsed `<details>` section.
-- A `Logs` link to the job logs and an `Output` link to the Snyk summary report of the branch.
-
-Snyk adds a minimum-version lower bound to the requirements files for every vulnerability it
-reports, without checking that the fixed release is installable with the branch interpreter. When
-the required Python (`Requires-Python` read from PyPI for the pinned version) is newer than the
-branch Python version taken from `.tool-versions`, the pin is dropped from the fix: it would make
-the Docker image `pip install` fail deterministically, and such a version is unfixable on that
-branch (the vulnerability stays handled by the `.snyk` policy ignores). The dropped pins are
-neither committed nor reported as fixes, and are logged with a `Python-incompatible pins skipped`
-message.
-
-#### Snyk Summary Report Output
-
-Every `snyk (<version>)` job creates or updates the `/output/<owner>/<repository>/snyk-<version>` output, even when every vulnerability was fixed or when only vulnerabilities below the dashboard threshold remain. The page lists the remaining vulnerabilities and the ignored ones (with the reason found in the `.snyk` policy files); vulnerabilities below `snyk.dashboard-severity-threshold` are not listed. It displays `No vulnerability found.` when both sections are empty. The output URL is stable, it is linked from the pull request body and from the transversal dashboard.
-
 #### Python, npm and Gradle Dependencies Scan and Fix (Trivy filesystem)
 
 The `trivy-filesystem (<branch>)` job scans the Python, npm and Gradle dependencies of each stabilization
-branch and of the default branch with `trivy fs --scanners vuln --format json` and fixes them, which replaces the Snyk auto-fix
-for these ecosystems. The default (development) branch is generally not listed in `SECURITY.md`, it is
+branch and of the default branch with `trivy fs --scanners vuln --format json` and fixes them.
+The default (development) branch is generally not listed in `SECURITY.md`, it is
 audited as soon as a `SECURITY.md` is present. The scan reads the dependency files (`poetry.lock`, `requirements*.txt`,
 `package-lock.json`, `gradle.lockfile`) directly: the dependencies are not installed in the audit
-environment, and the rescan done after the fixes is therefore a real confirmation of what was fixed,
-unlike the Snyk rescan which could not confirm the pins added to the requirements files. Every
+environment, and the rescan done after the fixes is a real confirmation of what was fixed. Every
 vulnerability from the LOW severity is reported; only those at or above
 `trivy.filesystem.fix-severity-threshold` (default `high`) are fixed, to limit the churn of the transitive
 fixes, and only those at or above `trivy.filesystem.dashboard-severity-threshold` (default `critical`)
@@ -190,10 +145,9 @@ The fixes are pushed to the `ghci/audit/trivy-filesystem/<version>` branch with 
 the pull request body contains the `Fixed vulnerabilities` section (confirmed by the rescan), the
 `Fixes applied (pins added to requirements files)` section and the `Logs`/`Output` links. The applied
 fixes, the skipped fixes with their reason and the raw fix command output are **not** embedded in the
-body: they are written to the job logs, linked from the body. The same applies to the Snyk audit pull
-requests. The ignored vulnerabilities are displayed with the reason read from the `.trivyignore.yaml`
-files; note that the Snyk ignores (`.snyk` files) do not apply to this scan, they must be duplicated
-into a `.trivyignore.yaml` file (with `id`, `reason` and optionally `expire`).
+body: they are written to the job logs, linked from the body. The ignored vulnerabilities are
+displayed with the reason read from the `.trivyignore.yaml` files (entries with `id`, `reason` and
+optionally `expire`).
 
 Every `trivy-filesystem (<version>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-filesystem-<version>` page, listing the remaining and the ignored
@@ -216,9 +170,8 @@ created.
 
 The ArgoCD deployment repositories (`argocd-gs-gmf-apps`, `argocd-gs-ugsp-apps`) reference a large
 number of container images that are not visible from a plain dependency scan. The `audit` module
-discovers and scans them with [Trivy](https://trivy.dev), replacing the legacy `snyk-images`
-GitHub Actions workflow (whose Snyk token, fetched from the abandoned gopass store, no longer
-works). The whole feature runs **inside the GHCI worker pods**:
+discovers and scans them with [Trivy](https://trivy.dev). The whole feature runs **inside the GHCI
+worker pods**:
 
 - The default branch of the repository is cloned into the git worktree cache, no ArgoCD server
   or Kubernetes cluster access is needed.
@@ -410,34 +363,16 @@ ignores:
 The check is advisory: required status checks should not be configured on it, it is meant to
 attract attention on new secrets or Dockerfile misconfigurations.
 
-#### Pull Request Code Analysis (Snyk Code)
+#### Configuration Migration
 
-Every `opened`, `reopened` or `synchronize` pull request event also spawns a
-`snyk-code-pull-request (<number>)` job that scans the head of the pull request with
-[Snyk Code](https://docs.snyk.io/scan-applications/snyk-code) (SAST):
-
-- The head is fetched with the `refs/pull/<number>/head` ref of the repository cache, which
-  also covers the pull requests opened from a fork.
-- `snyk code test --json --severity-threshold=<severity> .` analyzes the source files, without
-  installing the dependencies. The JSON output is SARIF: the result `level` is mapped to a
-  severity (`error` → high, `warning` → medium, `note` → low), Snyk Code does not use the
-  critical severity. All the severities are reported by default (`severity-threshold: low`).
-- The scan is serialized by `_SNYK_CODE_PULL_REQUEST_LOCK` and uses the `SNYK_TOKEN` of the
-  worker; Snyk Code must be enabled on the Snyk organization, otherwise the check run fails
-  with the CLI error in the job logs.
-
-The findings do not fail the pull request: the check run is completed with the
-`action_required` conclusion (orange warning) and lists up to 50 findings (severity, rule,
-file, line, message) in its summary. The check run is red only when Snyk Code itself failed
-to run (tool error, missing token or timeout), and green when there is no finding. The scan
-is enabled by default; set `audit.snyk-code.enabled` to `false` in `.github/ghci.yaml` to
-disable it (the check run then succeeds with a `disabled` message). The severity threshold
-and extra CLI arguments are configurable with `audit.snyk-code.severity-threshold` and
-`audit.snyk-code.test-arguments`.
-
-Like the Trivy pull request scan, the check is advisory: required status checks should not be
-configured on it. The findings are only reported on the pull request check run, they are not
-stored in the transversal dashboard.
+The Snyk audits have been removed from GHCI, but a repository may still configure them in its
+`.github/ghci.yaml` file. The `daily` event also spawns a `config-migration` job that removes the
+`audit.snyk` and `audit.snyk-code` keys from the `.github/ghci.yaml` file of the default branch and
+opens an auto-merged pull request (branch `ghci/audit/config-migration`) when they are present. The
+removed keys are ignored at runtime since the removal (module configurations are `TypedDict`s read
+with `dict.get`), so an unmigrated repository keeps working; the pull request only keeps the
+configuration clean. The keys to remove are listed in `_REMOVED_CONFIG_KEYS` for future feature
+removals.
 
 #### Version Update Pull Requests
 
@@ -451,26 +386,16 @@ If errors occur during the scanning or PR creation process, or if pull requests 
 
 The daily `cleanup` job (also triggered when `SECURITY.md` is removed from the default branch) removes the leftovers of versions that are no more supported:
 
-- Close the `ghci/audit/{snyk,dpkg,renovate,trivy-filesystem}/<version>` branches and their pull requests, including the branches left behind by merged or manually closed pull requests.
+- Close the `ghci/audit/{dpkg,renovate,trivy-filesystem}/<version>` branches and their pull requests, including the branches left behind by merged or manually closed pull requests.
 - Close the related bot issues (`Pull request Audit ... is open for N days`), including the `Cleanup Renovate configuration` ones.
-- Delete the persisted Snyk outputs (`/output/<owner>/<repository>/snyk-<version>`), the Trivy images outputs (`/output/<owner>/<repository>/trivy-images-<branch>`, its per-image detail pages `trivy-images-<branch>--<image slug>` included) and the Trivy dependencies outputs (`/output/<owner>/<repository>/trivy-filesystem-<version>`) of the removed versions.
+- Delete the Trivy images outputs (`/output/<owner>/<repository>/trivy-images-<branch>`, its per-image detail pages `trivy-images-<branch>--<image slug>` included) and the Trivy dependencies outputs (`/output/<owner>/<repository>/trivy-filesystem-<version>`) of the removed versions.
 - Clear the dashboard checks when `SECURITY.md` is removed.
 
-The Snyk/dpkg/Trivy fan-out job additionally prunes the transversal dashboard entries (`Snyk check/fix <version>`, `Dpkg <version>`, `Trivy filesystem check/fix <version>`, `Trivy images <branch>`) and the legacy vulnerability sections (`=== <version>` in the dashboard issue) of the versions removed from `SECURITY.md`.
+The cleanup job additionally removes every leftover of the **removed Snyk audit**, whatever the version: the `ghci/audit/snyk/<version>` branches and their pull requests, the `Pull request Audit Snyk check/fix <version>` issues and the `snyk-<version>` outputs. These temporary cleanups are tracked for removal in `camptocamp/github-app-geo-project#1613`.
+
+The Dpkg/Trivy fan-out job additionally prunes the transversal dashboard entries (`Dpkg <version>`, `Trivy filesystem check/fix <version>`, `Trivy images <branch>`) and the legacy vulnerability sections (`=== <version>` in the dashboard issue, also the removed Snyk audit leftovers) of the versions removed from `SECURITY.md`.
 
 The `cleanup` job reports the resulting situation in the output of its check run (`Cleanup: Everything is clean`, or `Cleanup: N leftover(s) removed` with the details of what was removed) and as a `Cleanup` entry in the transversal dashboard.
-
-#### Snyk cloud cleanup
-
-When the Snyk REST API is configured (`snyk_token`/`SNYK_TOKEN` and optionally `snyk_org`/`SNYK_ORG`, kill switch `GHCI__AUDIT__SNYK_API_CLEANUP`), the module also cleans the Snyk cloud side, which is structured as Target → Reference → Project:
-
-- After each successful `snyk monitor`, the projects of the branch reference that were not refreshed by the run (dependency files that are not scanned anymore) are deleted. A reference always contains exactly the current dependency files, without recreating the projects every day.
-- The daily `cleanup` job deletes all the projects whose `target_reference` is a version that is not in `SECURITY.md` anymore (all the references of the repository when `SECURITY.md` is removed). A reference that does not contain any project anymore disappears from the Snyk UI.
-- The daily `cleanup` job also deletes the projects that were not re-monitored since too long (`snyk_api_stale_age` setting, default 7 days), independently of the monitor runs result. This removes the leftovers of the runs that created projects with unstable names, and the projects of references whose monitor fails for a long time.
-
-When no organization is configured, the single organization accessible with the API token is used, otherwise a warning is logged and the cleanup is skipped.
-
-Only the projects with the `cli` origin are deleted. The cleanup is best-effort: API errors never fail the audit job, but they are reported — the `cleanup` job check run summary and its `Cleanup` transversal dashboard entry display `Snyk API error(s)` (with the `error` status), and the post-monitor pruning adds a `Snyk projects cleanup failed` message to the job output. Without a token the cleanup is skipped, and the skip reasons are logged at the `INFO` level. The removed references and stale projects are part of the `cleanup` job clean situation report.
 
 ### Configuration Options
 
@@ -500,7 +425,7 @@ check under every branch, all colored per severity:
 A branch without any finding shows its name only, a failed scan is flagged with an `[Error]` marker
 on its line, and a published entry stored before the per-version summaries existed keeps a single
 `published images` line with its aggregate summary until the next scan. The other check entries
-(Snyk, Dpkg, Renovate, Cleanup, …) are still recorded in the transversal status and reported in the
+(Dpkg, Renovate, Cleanup, …) are still recorded in the transversal status and reported in the
 job check runs, but they are not displayed on the overview; a repository without any Trivy entry
 does not appear.
 
@@ -514,8 +439,6 @@ links. The detailed reports are also accessible from the
 
 You can control which vulnerabilities appear on the output pages; the dashboard summary counts every reported severity:
 
-- `snyk.dashboard-severity-threshold` — minimum severity level displayed on the Snyk output page (default: `medium`), the vulnerabilities below are not displayed
-- `snyk.excluded-files` — list of regex patterns for file names to exclude from the Snyk output page
 - `trivy.filesystem.dashboard-severity-threshold` — same, for the Trivy dependencies output page (default: `critical`)
 - `trivy.image.severity-threshold` — minimum severity level displayed with full details on the Trivy
   container images and published images output pages (default: `critical`); all the severities are scanned,

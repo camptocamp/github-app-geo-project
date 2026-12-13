@@ -5,13 +5,10 @@
 import asyncio
 import base64
 import datetime as dt
-import html
-import io
 import json
 import logging
 import os
 import re
-import subprocess
 import tempfile
 import tomllib
 import urllib.parse
@@ -31,7 +28,7 @@ import tag_publish.configuration
 import yaml  # nosec
 from pydantic import BaseModel
 
-from github_app_geo_project import models, utils
+from github_app_geo_project import models
 from github_app_geo_project.module import utils as module_utils
 from github_app_geo_project.module.audit import configuration
 from github_app_geo_project.settings import settings
@@ -40,15 +37,11 @@ _LOGGER = logging.getLogger(__name__)
 
 # Add timeout environment variables with defaults at module level
 _TIMEOUT_SUBPROCESS = settings.audit.timeouts.subprocess
-_TIMEOUT_PIP_FREEZE = settings.audit.timeouts.pip_freeze
 _TIMEOUT_PREK = settings.audit.timeouts.prek
 _TIMEOUT_GIT_DIFF = settings.audit.timeouts.git_diff
 _TIMEOUT_GRADLE = settings.audit.timeouts.gradle
 _TIMEOUT_GRADLE_LOCKS = settings.audit.timeouts.gradle_locks
 _TIMEOUT_GIT_LSFILES = settings.audit.timeouts.git_lsfiles
-_TIMEOUT_PYTHON_INSTALL = settings.audit.timeouts.python_install
-_TIMEOUT_SNYK = settings.audit.timeouts.snyk
-_TIMEOUT_SNYK_FIX = settings.audit.timeouts.snyk_fix
 _TIMEOUT_POETRY_VERSION = settings.audit.timeouts.poetry_version
 _TIMEOUT_NPM_AUDIT = settings.audit.timeouts.npm_audit
 _TIMEOUT_NODE_INSTALL = settings.audit.timeouts.node_install
@@ -89,7 +82,7 @@ _GHCR_HOST = "ghcr.io"
 
 
 class VulnerabilityData(NamedTuple):
-    """Structured data for a single vulnerability from Snyk."""
+    """Structured data for a single dependency vulnerability."""
 
     file: str
     """The target file path (displayTargetFile)"""
@@ -101,8 +94,8 @@ class VulnerabilityData(NamedTuple):
     """The package manager (pip, npm, etc.)"""
     severity: str
     """The severity level (low, medium, high, critical)"""
-    snyk_id: str
-    """The Snyk vulnerability ID"""
+    vulnerability_id: str
+    """The main vulnerability ID (CVE or vulnerability database ID)"""
     cve_ids: list[str]
     """List of CVE identifiers"""
     cwe_ids: list[str]
@@ -116,53 +109,16 @@ class VulnerabilityData(NamedTuple):
     is_patchable: bool
     """Whether the vulnerability is patchable"""
     id_url: str = ""
-    """The URL of the vulnerability page for the main ID, empty for Snyk (the Snyk URL is built from the ID)"""
+    """The URL of the vulnerability page for the main ID, built from the ID when empty"""
 
 
 class PinnedVulnerability(NamedTuple):
-    """A vulnerability addressed by a version pin added to a requirements file by the Snyk fix."""
+    """A vulnerability addressed by a version pin added to a requirements file."""
 
     vulnerability: VulnerabilityData
     """The vulnerability data from the scan done before the fix."""
     pinned_version: str
     """The version pinned in the requirements file."""
-
-
-class SnykAuditResult(NamedTuple):
-    """The result of a Snyk audit run on a branch."""
-
-    messages: list[module_utils.Message]
-    """The output messages (install errors, high or upgradable vulnerabilities)."""
-    short_messages: list[str]
-    """The dashboard's messages (with a resume of the vulnerabilities)."""
-    success: bool
-    """Is on success (errors: vulnerability that can be fixed by upgrading the dependency)."""
-    vulnerabilities: dict[str, list[VulnerabilityData]]
-    """The file-grouped vulnerability data for dashboard display and advisory creation."""
-    fixed_vulnerabilities: dict[str, list[VulnerabilityData]]
-    """The file-grouped vulnerabilities fixed by this run, confirmed by the rescan."""
-    pinned_vulnerabilities: dict[str, list[PinnedVulnerability]]
-    """The file-grouped vulnerabilities addressed by pins added to the requirements files."""
-
-
-# Map Snyk package managers to GitHub advisory ecosystems
-ECOSYSTEM_MAP: dict[str, str] = {
-    "pip": "pip",
-    "poetry": "pip",
-    "npm": "npm",
-    "maven": "maven",
-    "nuget": "nuget",
-    "composer": "composer",
-    "gomodules": "go",
-    "rubygems": "rubygems",
-    "cargo": "rust",
-    "cocoapods": "other",
-    "hex": "other",
-    "linux": "other",
-    "deb": "other",
-    "docker": "other",
-    "apk": "other",
-}
 
 
 SEVERITY_ORDER: dict[str, int] = {
@@ -203,24 +159,6 @@ def format_vulnerability_counts(fixable: dict[str, int], total: dict[str, int]) 
     return f"vulnerabilities: all: {total_group}"
 
 
-def get_severity_config(
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    key: str,
-    default: str,
-) -> str:
-    """Get a severity threshold configuration value."""
-    return local_config.get(key, config.get(key, default))  # type: ignore[return-value]
-
-
-def get_excluded_files(
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-) -> list[str]:
-    """Get the list of excluded file regex patterns."""
-    return local_config.get("excluded-files", config.get("excluded-files", []))
-
-
 def get_pre_commit_config(
     config: configuration.AuditConfiguration,
     local_config: configuration.AuditConfiguration,
@@ -240,16 +178,6 @@ def get_pre_commit_config(
     }
 
 
-def _vulnerability_key(vulnerability: VulnerabilityData) -> tuple[str, str, str, str]:
-    """Get the identity key of a vulnerability, used to compare the scans done before and after a fix."""
-    return (
-        vulnerability.file,
-        vulnerability.package_name,
-        vulnerability.package_version,
-        vulnerability.snyk_id,
-    )
-
-
 def _vulnerability_sort_key(vulnerability: VulnerabilityData) -> tuple[int, str, str]:
     """Sort the vulnerabilities by descending severity, then by package name and version."""
     return (
@@ -259,116 +187,14 @@ def _vulnerability_sort_key(vulnerability: VulnerabilityData) -> tuple[int, str,
     )
 
 
-def fixed_vulnerabilities(
-    before: dict[str, list[VulnerabilityData]],
-    after: dict[str, list[VulnerabilityData]],
-) -> dict[str, list[VulnerabilityData]]:
-    """
-    Get the file-grouped vulnerabilities that were fixed by the Snyk/npm fix.
-
-    They are the ones present in the scan done before the fix and not anymore in the scan done after it.
-    """
-    after_keys = {
-        _vulnerability_key(vulnerability)
-        for vulnerabilities in after.values()
-        for vulnerability in vulnerabilities
-    }
-    fixed: dict[str, list[VulnerabilityData]] = {}
-    for file_name, vulnerabilities in before.items():
-        for vulnerability in vulnerabilities:
-            if _vulnerability_key(vulnerability) in after_keys:
-                continue
-            fixed.setdefault(file_name, []).append(vulnerability)
-    for vulnerabilities in fixed.values():
-        vulnerabilities.sort(key=_vulnerability_sort_key)
-    return dict(sorted(fixed.items()))
-
-
-_PIN_LINE_RE = re.compile(
-    r"^\+\s*(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)"
-    r"(?:\s*\[[^\]]*\])?"
-    r"\s*(?:==|>=|~=)\s*"
-    r"(?P<version>[0-9][0-9A-Za-z._+-]*)"
-)
-"""Matches an added requirements line with a version pin, in a `git diff --unified=0` output."""
-
-
 def _normalize_package_name(name: str) -> str:
     """Normalize a Python package name as defined by PEP 503."""
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def _normalize_file_name(name: str) -> str:
-    """Normalize a file path so the git diff and the Snyk target files can be compared."""
+    """Normalize a file path so the git diff and the scan target files can be compared."""
     return name.removeprefix("./")
-
-
-def parse_requirements_pins(diff: str) -> dict[str, set[tuple[str, str]]]:
-    """
-    Extract the version pins added to the requirements files.
-
-    The input is the output of `git diff --unified=0` taken after the Snyk/npm fix, the
-    pins are grouped by normalized file path, with normalized package names (PEP 503).
-    """
-    pins: dict[str, set[tuple[str, str]]] = {}
-    current_file: str | None = None
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[len("+++ ") :].strip()
-            if path == "/dev/null" or not path.endswith(".txt"):
-                current_file = None
-            else:
-                current_file = _normalize_file_name(path.removeprefix("b/"))
-            continue
-        if current_file is None or not line.startswith("+"):
-            continue
-        match = _PIN_LINE_RE.match(line)
-        if match is not None:
-            pins.setdefault(current_file, set()).add(
-                (_normalize_package_name(match["name"]), match["version"]),
-            )
-    return pins
-
-
-def pin_fixed_vulnerabilities(
-    before: dict[str, list[VulnerabilityData]],
-    pins: dict[str, set[tuple[str, str]]],
-    already_fixed: dict[str, list[VulnerabilityData]],
-) -> dict[str, list[PinnedVulnerability]]:
-    """
-    Get the file-grouped vulnerabilities addressed by pins added to the requirements files.
-
-    Snyk builds the pip dependency tree from the packages installed in the audit environment,
-    which is not reinstalled after the fix, so the rescan still reports the vulnerabilities
-    fixed by a pin added to a requirements file. They are matched with the scan done before
-    the fix by file and package name, and only if the pinned version fixes the vulnerability.
-    The ones already confirmed fixed by the rescan are excluded, to not report them twice.
-    """
-    fixed_keys = {
-        _vulnerability_key(vulnerability)
-        for vulnerabilities in already_fixed.values()
-        for vulnerability in vulnerabilities
-    }
-    pinned: dict[str, list[PinnedVulnerability]] = {}
-    for file_name, vulnerabilities in before.items():
-        file_pins = pins.get(_normalize_file_name(file_name))
-        if not file_pins:
-            continue
-        for vulnerability in vulnerabilities:
-            if _vulnerability_key(vulnerability) in fixed_keys:
-                continue
-            for package_name, version in sorted(file_pins):
-                if (
-                    package_name == _normalize_package_name(vulnerability.package_name)
-                    and version in vulnerability.fixed_in
-                ):
-                    pinned.setdefault(file_name, []).append(
-                        PinnedVulnerability(vulnerability=vulnerability, pinned_version=version),
-                    )
-                    break
-    for pinned_vulnerabilities in pinned.values():
-        pinned_vulnerabilities.sort(key=lambda item: _vulnerability_sort_key(item.vulnerability))
-    return dict(sorted(pinned.items()))
 
 
 _PYPI_JSON_URL = "https://pypi.org/pypi/{name}/{version}/json"
@@ -401,27 +227,6 @@ def is_python_incompatible(requires_python: str | None, python_version: str) -> 
     return not specifiers.contains(version, prereleases=True)
 
 
-def remove_pin_lines(content: str, pins: set[tuple[str, str]]) -> tuple[str, bool]:
-    """
-    Remove the requirement lines pinning one of the given packages.
-
-    ``pins`` items are ``(package name, version)``; package names are normalized (PEP 503)
-    on both sides. Returns the new content and whether at least one line was removed.
-    """
-    if not pins:
-        return content, False
-    targets = {(_normalize_package_name(name), version) for name, version in pins}
-    changed = False
-    kept: list[str] = []
-    for line in content.splitlines(keepends=True):
-        match = _REQUIREMENT_LINE_RE.match(line)
-        if match is not None and (_normalize_package_name(match["name"]), match["version"]) in targets:
-            changed = True
-            continue
-        kept.append(line)
-    return "".join(kept), changed
-
-
 async def _fetch_requires_python(
     session: aiohttp.ClientSession,
     package_name: str,
@@ -446,324 +251,6 @@ async def _fetch_requires_python(
         return None
     requires_python = info.get("requires_python")
     return requires_python if isinstance(requires_python, str) else None
-
-
-async def _drop_pins_in_file(
-    cwd: anyio.Path,
-    file_name: str,
-    pins: set[tuple[str, str]],
-) -> list[str]:
-    """Remove the given pins from a requirements file, return the dropped ``name>=version``."""
-    path = cwd / file_name
-    if not await path.exists():
-        return []
-    content = await path.read_text(encoding="utf-8")
-    new_content, changed = remove_pin_lines(content, pins)
-    if not changed:
-        return []
-    await path.write_text(new_content, encoding="utf-8")
-    return [f"{name}>={version}" for name, version in sorted(pins)]
-
-
-async def drop_python_incompatible_pins(
-    cwd: anyio.Path,
-    pins_by_file: dict[str, set[tuple[str, str]]],
-    python_version: str,
-) -> list[str]:
-    """
-    Drop the requirement pins that cannot run on the branch Python version.
-
-    Snyk appends a minimum-version lower bound to the requirements files for every
-    vulnerability it reports, without checking that the fixed release is installable with
-    the branch interpreter. When it requires a newer Python than the branch, the Docker
-    image ``pip install`` fails deterministically; such a pin is removed here so it is
-    neither committed nor reported as a fix. Returns the dropped ``name>=version`` list.
-    """
-    if not python_version or not pins_by_file:
-        return []
-
-    unique_pins = {(name, version) for pins in pins_by_file.values() for name, version in pins}
-    requires_python: dict[tuple[str, str], str | None] = {}
-    timeout = aiohttp.ClientTimeout(total=settings.audit.timeouts.snyk_api.total_seconds())
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with asyncio.TaskGroup() as group:
-            fetch_tasks = {
-                key: group.create_task(_fetch_requires_python(session, key[0], key[1])) for key in unique_pins
-            }
-        for key, fetch_task in fetch_tasks.items():
-            requires_python[key] = fetch_task.result()
-
-    incompatible = {
-        key for key, spec in requires_python.items() if is_python_incompatible(spec, python_version)
-    }
-    if not incompatible:
-        return []
-
-    dropped: list[str] = []
-    async with asyncio.TaskGroup() as group:
-        file_tasks = [
-            group.create_task(
-                _drop_pins_in_file(
-                    cwd,
-                    file_name,
-                    {(name, version) for name, version in pins if (name, version) in incompatible},
-                ),
-            )
-            for file_name, pins in pins_by_file.items()
-            if any((name, version) in incompatible for name, version in pins)
-        ]
-    for file_task in file_tasks:
-        dropped.extend(file_task.result())
-    return dropped
-
-
-async def snyk(
-    branch: str,
-    owner: str,
-    repository: str,
-    audit_config: configuration.AuditConfiguration,
-    audit_local_config: configuration.AuditConfiguration,
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    logs_url: str,
-    env: dict[str, str],
-    cwd: anyio.Path,
-    python_version: str = "",
-    ignore_policy: bool = False,
-) -> SnykAuditResult:
-    """
-    Audit the code with Snyk.
-
-    ``python_version`` is the branch Python ``major.minor``: requirement pins whose fixed
-    release requires a newer Python are dropped, as they break the image ``pip install``.
-
-    Return the audit result, see :class:`SnykAuditResult`.
-    """
-    result: list[module_utils.Message] = []
-
-    env["PATH"] = f"{env['HOME']}/.local/bin:{env['PATH']}"
-
-    await _select_java_version(config, local_config, env, cwd)
-
-    await _select_node_version(env, cwd)
-
-    _LOGGER.debug("Updated path: %s", env["PATH"])
-
-    await _install_requirements_dependencies(config, local_config, result, env, cwd)
-
-    command = ["pip", "freeze"]
-    proc = await asyncio.create_subprocess_exec(
-        *command,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        cwd=cwd,
-    )  # nosec
-    async with asyncio.timeout(_TIMEOUT_PIP_FREEZE.total_seconds()):
-        stdout, stderr = await proc.communicate()
-    message = module_utils.AnsiProcessMessage.from_async_artifacts(command, proc, stdout, stderr)
-    message.title = "Pip freeze"
-    _LOGGER.info(message)
-
-    await _install_pipenv_dependencies(config, local_config, result, env, cwd)
-    poetry_install_dirs = await _install_poetry_dependencies(config, local_config, result, env, cwd)
-
-    try:
-        env["FORCE_COLOR"] = "true"
-        env_no_debug = {**env}
-        env["DEBUG"] = "*snyk*"  # debug mode
-
-        monitor_started_at = dt.datetime.now(dt.UTC)
-        monitor_success = await _snyk_monitor(branch, config, local_config, result, env, cwd)
-        if monitor_success:
-            # Remove the projects that were not refreshed by this monitor run (dependency files
-            # that are not scanned anymore), with a tolerance for the clock desynchronization.
-            await snyk_cleanup_stale_projects(
-                owner,
-                repository,
-                branch,
-                monitor_started_at - _SNYK_MONITOR_SKEW,
-                result,
-            )
-
-        (
-            high_vulnerabilities,
-            fixable_vulnerabilities,
-            fixable_vulnerabilities_summary,
-            fixable_files_npm,
-            vulnerabilities_in_requirements,
-            vulnerabilities_before_fix,
-            snyk_test_ok,
-        ) = await _snyk_test(
-            branch, config, local_config, result, env_no_debug, cwd, ignore_policy=ignore_policy
-        )
-
-        auto_fix = local_config.get(
-            "auto-fix",
-            config.get("auto-fix", configuration.AUTOMATIC_FIX_DEFAULT),
-        )
-        if auto_fix:
-            snyk_fix_success, snyk_fix_message = await _snyk_fix(
-                branch,
-                cwd,
-                config,
-                local_config,
-                logs_url,
-                result,
-                env_no_debug,
-                env,
-                fixable_vulnerabilities_summary,
-                vulnerabilities_in_requirements,
-            )
-            npm_audit_fix_message, npm_audit_fix_success = await _npm_audit_fix(
-                fixable_files_npm, result, cwd, env_no_debug
-            )
-        else:
-            # Report the vulnerabilities without changing any file: the fix commands are skipped,
-            # the git diff stays empty and no audit pull request is created.
-            snyk_fix_success, snyk_fix_message = True, None
-            npm_audit_fix_message, npm_audit_fix_success = None, True
-            disabled_message = module_utils.HtmlMessage(
-                "The automatic fixes are disabled by the `auto-fix` configuration, "
-                "the fixable vulnerabilities are only reported.",
-            )
-            disabled_message.title = "Auto-fix disabled"
-            result.append(disabled_message)
-        # Get the changes applied by the fix commands, before `prek` eventually reformats
-        # other files, to report the pins added to the requirements files.
-        fix_diff, _, _ = await module_utils.run_timeout(
-            ["git", "diff", "--unified=0"],
-            None,
-            _TIMEOUT_GIT_DIFF,
-            "Git diff of the applied fixes",
-            "Error while getting the git diff",
-            "Timeout while getting the git diff",
-            cwd,
-        )
-        # Drop the requirement pins whose fixed release needs a newer Python than the branch:
-        # they make the Docker image `pip install` fail, and Snyk adds them without checking.
-        if python_version:
-            dropped_pins = await drop_python_incompatible_pins(
-                cwd,
-                parse_requirements_pins(fix_diff or ""),
-                python_version,
-            )
-            if dropped_pins:
-                _LOGGER.info(
-                    "Skipped the requirement pins incompatible with Python %s: %s",
-                    python_version,
-                    ", ".join(dropped_pins),
-                )
-                skipped_message = module_utils.HtmlMessage(
-                    f"Skipped pins incompatible with Python {python_version}: {', '.join(dropped_pins)}",
-                )
-                skipped_message.title = "Python-incompatible pins skipped"
-                result.append(skipped_message)
-                fix_diff, _, _ = await module_utils.run_timeout(
-                    ["git", "diff", "--unified=0"],
-                    None,
-                    _TIMEOUT_GIT_DIFF,
-                    "Git diff after dropping the incompatible pins",
-                    "Error while getting the git diff",
-                    "Timeout while getting the git diff",
-                    cwd,
-                )
-        fix_message: module_utils.HtmlMessage | None = None
-        if snyk_fix_message is None:
-            if npm_audit_fix_message:
-                fix_message = module_utils.HtmlMessage(npm_audit_fix_message)
-                fix_message.title = "Npm audit fix"
-        else:
-            fix_message = snyk_fix_message
-            if npm_audit_fix_message:
-                assert isinstance(fix_message, module_utils.HtmlMessage)
-                fix_message.html = f"{fix_message.html}<br>\n<br>\n{npm_audit_fix_message}"
-        # The raw fix output is kept out of the pull request body, it is available in the job logs.
-        if fix_message is not None:
-            _LOGGER.info("Snyk fix output:\n%s", fix_message.to_plain_text())
-        fix_has_errors = len(fixable_vulnerabilities_summary) > 0 and not (
-            snyk_fix_success and npm_audit_fix_success
-        )
-        fix_success = True
-
-        pre_commit_config = get_pre_commit_config(audit_config, audit_local_config)
-        if pre_commit_config.get("enabled", True) and await (cwd / ".pre-commit-config.yaml").exists():
-            command = [
-                "prek",
-                "run",
-                "--all-files",
-                "--show-diff-on-failure",
-                "--config=.pre-commit-config.yaml",
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                cwd=cwd,
-                env={
-                    **os.environ,
-                    "SKIP": ",".join(
-                        pre_commit_config.get("skip-hooks", []),
-                    ),
-                },
-            )
-            async with asyncio.timeout(_TIMEOUT_PREK.total_seconds()):
-                stdout, stderr = await proc.communicate()
-            message = module_utils.AnsiProcessMessage.from_async_artifacts(command, proc, stdout, stderr)
-            message.title = "Run prek"
-            _LOGGER.debug(message)
-
-        command = ["git", "diff", "--quiet"]
-        diff_proc = await asyncio.create_subprocess_exec(*command, cwd=cwd)
-        async with asyncio.timeout(_TIMEOUT_GIT_DIFF.total_seconds()):
-            await diff_proc.wait()
-        if diff_proc.returncode != 0:
-            (
-                high_vulnerabilities,
-                fixable_vulnerabilities,
-                fixable_vulnerabilities_summary,
-                fixable_files_npm,
-                vulnerabilities_in_requirements,
-                file_vulnerabilities,
-                snyk_test_ok,
-            ) = await _snyk_test(
-                branch, config, local_config, result, env_no_debug, cwd, ignore_policy=ignore_policy
-            )
-            fixed = fixed_vulnerabilities(vulnerabilities_before_fix, file_vulnerabilities)
-            pinned = pin_fixed_vulnerabilities(
-                vulnerabilities_before_fix,
-                parse_requirements_pins(fix_diff or ""),
-                fixed,
-            )
-        else:
-            # The fix did not change anything, the vulnerabilities are the ones of the first scan.
-            file_vulnerabilities = vulnerabilities_before_fix
-            fixed = {}
-            pinned = {}
-
-        return_message = [
-            *[
-                f"{number} {severity} vulnerabilities"
-                for severity, number in sorted_severity_counts(high_vulnerabilities)
-            ],
-            *[
-                f"{number} {severity} vulnerabilities can be fixed"
-                for severity, number in sorted_severity_counts(fixable_vulnerabilities)
-            ],
-            *([] if not fix_has_errors else ["Error while fixing the vulnerabilities"]),
-        ]
-        if not return_message and snyk_test_ok:
-            return_message = ["no vulnerabilities"]
-
-        return SnykAuditResult(
-            messages=result,
-            short_messages=return_message,
-            success=fix_success,
-            vulnerabilities=file_vulnerabilities,
-            fixed_vulnerabilities=fixed,
-            pinned_vulnerabilities=pinned,
-        )
-    finally:
-        await _cleanup_poetry_envs(poetry_install_dirs, env)
 
 
 _GRADLE_MAX_JAVA_VERSION = {6: 11, 7: 17, 8: 21}
@@ -816,64 +303,6 @@ async def find_compatible_java_path(
         return None
     _LOGGER.info("Using Java %s to run Gradle %s: %s", best_version, gradle_version, best_path)
     return best_path
-
-
-async def _select_java_version(
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    env: dict[str, str],
-    cwd: anyio.Path,
-) -> None:
-    if not await (cwd / "gradlew").exists():
-        return
-
-    command = ["./gradlew", "--version"]
-    proc = await asyncio.create_subprocess_exec(  # nosec
-        *command,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        cwd=cwd,
-    )
-    async with asyncio.timeout(_TIMEOUT_GRADLE.total_seconds()):
-        stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        raise subprocess.CalledProcessError(
-            proc.returncode if proc.returncode is not None else -999,
-            command,
-            stdout,
-            stderr,
-        )
-    gradle_version_out = stdout.decode().splitlines()
-    gradle_version_out_filter = [line for line in gradle_version_out if line.startswith("Gradle ")]
-    gradle_version = gradle_version_out_filter[0].split()[1]
-
-    minor_gradle_version = ".".join(gradle_version.split(".")[0:2])
-
-    java_path_for_gradle = local_config.get("java-path-for-gradle", config.get("java-path-for-gradle", {}))
-    if minor_gradle_version not in java_path_for_gradle:
-        _LOGGER.warning(
-            "Gradle version %s is not in the configuration: %s, "
-            "trying to select a compatible installed Java version.",
-            minor_gradle_version,
-            ", ".join(java_path_for_gradle.keys()),
-        )
-        java_path = await find_compatible_java_path(gradle_version)
-        if java_path is not None:
-            env["PATH"] = f"{java_path}:{env['PATH']}"
-            return
-        _LOGGER.debug("Gradle version out: %s", "\n".join(gradle_version_out))
-        await module_utils.run_timeout(
-            ["./gradlew", "--version"],
-            env,
-            _TIMEOUT_SUBPROCESS,
-            "Gradle version",
-            "Error on getting Gradle version",
-            "Timeout on getting Gradle version",
-            cwd,
-        )
-        return
-
-    env["PATH"] = f"{java_path_for_gradle[minor_gradle_version]}:{env['PATH']}"
 
 
 _NODE_INSTALL_LOCKS: dict[str, asyncio.Lock] = {}
@@ -954,915 +383,6 @@ async def _select_node_version(
     node_bin = str(Path(stdout.strip()).parent)
     env["PATH"] = f"{node_bin}:{env['PATH']}"
     _LOGGER.info("Using the Node.js version %s from %s.", node_version_spec, node_bin)
-
-
-async def _install_requirements_dependencies(
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    result: list[module_utils.Message],
-    env: dict[str, str],
-    cwd: anyio.Path,
-) -> None:
-    command = ["git", "ls-files", "requirements.txt", "*/requirements.txt"]
-    proc = await asyncio.create_subprocess_exec(
-        *command,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        cwd=cwd,
-    )
-    async with asyncio.timeout(_TIMEOUT_GIT_LSFILES.total_seconds()):
-        stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        message = module_utils.AnsiProcessMessage.from_async_artifacts(command, proc, stdout, stderr)
-        message.title = "Error in ls-files"
-        _LOGGER.warning(message)
-        result.append(message)
-    else:
-        for file in stdout.decode().strip().split("\n"):
-            if not file:
-                continue
-            if file in local_config.get("files-no-install", config.get("files-no-install", [])):
-                continue
-
-            _, _, proc_message = await module_utils.run_timeout(
-                [
-                    "python",
-                    "-m",
-                    "pip",
-                    "install",
-                    *local_config.get("pip-install-arguments", config.get("pip-install-arguments", [])),
-                    f"--requirement={file}",
-                ],
-                env,
-                _TIMEOUT_PYTHON_INSTALL,
-                f"Dependencies installed from {file}",
-                f"Error while installing the dependencies from {file}",
-                f"Timeout while installing the dependencies from {file}",
-                cwd,
-            )
-            if proc_message is not None:
-                result.append(proc_message)
-
-
-async def _install_pipenv_dependencies(
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    result: list[module_utils.Message],
-    env: dict[str, str],
-    cwd: anyio.Path,
-) -> None:
-    command = ["git", "ls-files", "Pipfile", "*/Pipfile"]
-    proc = await asyncio.create_subprocess_exec(
-        *command,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        cwd=cwd,
-    )
-    async with asyncio.timeout(_TIMEOUT_GIT_LSFILES.total_seconds()):
-        stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        message = module_utils.AnsiProcessMessage.from_async_artifacts(command, proc, stdout, stderr)
-        message.title = "Error in ls-files"
-        _LOGGER.warning(message)
-        result.append(message)
-    else:
-        for file in stdout.decode().strip().split("\n"):
-            if not file:
-                continue
-            if file in local_config.get("files-no-install", config.get("files-no-install", [])):
-                continue
-            directory = (await (cwd / file).resolve()).parent
-
-            _, _, proc_message = await module_utils.run_timeout(
-                [
-                    "pipenv",
-                    "sync",
-                    *local_config.get("pipenv-sync-arguments", config.get("pipenv-sync-arguments", [])),
-                ],
-                env,
-                _TIMEOUT_PYTHON_INSTALL,
-                f"Dependencies installed from {file}",
-                f"Error while installing the dependencies from {file}",
-                f"Timeout while installing the dependencies from {file}",
-                directory,
-            )
-            if proc_message is not None:
-                result.append(proc_message)
-
-
-async def _install_poetry_dependencies(
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    result: list[module_utils.Message],
-    env: dict[str, str],
-    cwd: anyio.Path,
-) -> list[anyio.Path]:
-    install_dirs: list[anyio.Path] = []
-    command = ["git", "ls-files", "poetry.lock", "*/poetry.lock"]
-    proc = await asyncio.create_subprocess_exec(
-        *command,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        cwd=cwd,
-    )
-    async with asyncio.timeout(_TIMEOUT_GIT_LSFILES.total_seconds()):
-        stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        message = module_utils.AnsiProcessMessage.from_async_artifacts(command, proc, stdout, stderr)
-        message.title = "Error in ls-files"
-        _LOGGER.warning(message)
-        result.append(message)
-    else:
-        for file in stdout.decode().strip().split("\n"):
-            if not file:
-                continue
-            if file in local_config.get("files-no-install", config.get("files-no-install", [])):
-                continue
-
-            install_dir = (await (cwd / file).resolve()).parent
-            _, _, proc_message = await module_utils.run_timeout(
-                [
-                    "poetry",
-                    "install",
-                    *local_config.get("poetry-install-arguments", config.get("poetry-install-arguments", [])),
-                ],
-                env,
-                _TIMEOUT_PYTHON_INSTALL,
-                f"Dependencies installed from {file}",
-                f"Error while installing the dependencies from {file}",
-                f"Timeout while installing the dependencies from {file}",
-                install_dir,
-            )
-            install_dirs.append(install_dir)
-            if proc_message is not None:
-                result.append(proc_message)
-    return install_dirs
-
-
-async def _cleanup_poetry_envs(
-    install_dirs: list[anyio.Path],
-    env: dict[str, str],
-) -> None:
-    for install_dir in install_dirs:
-        await module_utils.run_timeout(
-            ["poetry", "env", "remove", "python"],
-            env,
-            settings.audit.timeouts.poetry_env_remove,
-            success_message=f"Poetry virtual environment removed in {install_dir}",
-            error_message=f"Failed to remove poetry virtual environment in {install_dir}",
-            timeout_message=f"Poetry virtual environment removal timed out in {install_dir}",
-            cwd=install_dir,
-            error=False,
-        )
-
-
-async def _snyk_monitor(
-    branch: str,
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    result: list[module_utils.Message],
-    env: dict[str, str],
-    cwd: anyio.Path,
-) -> bool:
-    command = [
-        "snyk",
-        "monitor",
-        f"--target-reference={branch}",
-        *local_config.get(
-            "monitor-arguments",
-            config.get("monitor-arguments", configuration.SNYK_MONITOR_ARGUMENTS_DEFAULT),
-        ),
-    ]
-    local_monitor_config = local_config.get("monitor", {})
-    monitor_config = config.get("monitor", {})
-    if "project-environment" in local_monitor_config or "project-environment" in monitor_config:
-        command.append(
-            f"--project-environment={','.join(local_monitor_config.get('project-environment', monitor_config.get('project-environment', [])))}",
-        )
-    if "project-lifecycle" in local_monitor_config or "project-lifecycle" in monitor_config:
-        command.append(
-            f"--project-lifecycle={','.join(local_monitor_config.get('project-lifecycle', monitor_config.get('project-lifecycle', [])))}",
-        )
-    if (
-        "project-business-criticality" in local_monitor_config
-        or "project-business-criticality" in monitor_config
-    ):
-        command.append(
-            f"--project-business-criticality={','.join(local_monitor_config.get('project-business-criticality', monitor_config.get('project-business-criticality', [])))}",
-        )
-    if "project-tags" in local_monitor_config or "project-tags" in monitor_config:
-        command.append(
-            f"--project-tags={','.join(['='.join(tag) for tag in local_monitor_config.get('project-tags', monitor_config.get('project-tags', {}))])}",
-        )
-
-    _, success, message = await module_utils.run_timeout(
-        command,
-        env,
-        _TIMEOUT_SNYK,
-        "Project monitored",
-        "Error while monitoring the project",
-        "Timeout while monitoring the project",
-        cwd,
-    )
-    if message is not None:
-        result.append(message)
-    return success
-
-
-_SNYK_API_VERSION = "2024-05-31"
-"""The Snyk REST API version used for the projects cleanup."""
-
-_SNYK_MONITOR_SKEW = dt.timedelta(minutes=10)
-"""Tolerance applied on the monitor run start when looking for stale projects (clock desynchronization)."""
-
-_UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-    re.IGNORECASE,
-)
-
-
-class _SnykApiError(Exception):
-    """Raised when a Snyk REST API call fails, the cleanups are best-effort and report it."""
-
-    def __init__(self, url: str, status: int | None = None, detail: str = "") -> None:
-        self.url = url
-        self.status = status
-        self.detail = detail[:500]
-        super().__init__(" ".join(part for part in (url, str(status) if status else "", self.detail) if part))
-
-
-def _snyk_api_datetime(moment: dt.datetime) -> str:
-    """
-    Format a datetime for the Snyk REST API query parameters.
-
-    The `Z` UTC suffix is used instead of the `+00:00` ISO offset because the `+` is
-    rejected by the API query parameters validation (SNYK-OPENAPI-0001, 400 Bad request).
-    """
-    return moment.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _snyk_api_config() -> tuple[str, str] | None:
-    """Get the Snyk REST API configuration, or None when the cleanup is disabled or not configured."""
-    if not settings.audit.snyk_api_cleanup:
-        _LOGGER.debug("The Snyk REST API cleanup is disabled")
-        return None
-    if not settings.audit.snyk_token:
-        _LOGGER.info("No Snyk API token configured, skip the Snyk projects cleanup")
-        return None
-    return settings.audit.snyk_token, settings.audit.snyk_api_url
-
-
-async def _snyk_api_get(
-    session: aiohttp.ClientSession,
-    url: str,
-    params: dict[str, str] | list[tuple[str, str]] | None = None,
-) -> dict[str, Any]:
-    """
-    Perform a GET request on the Snyk REST API.
-
-    Raises `_SnykApiError` on failure, the callers report it without failing the audit job.
-    """
-    try:
-        async with session.get(url, params=params) as response:
-            if not response.ok:
-                detail = await response.text()
-                _LOGGER.warning("Snyk API error on %s: %s %s", url, response.status, detail[:500])
-                raise _SnykApiError(url, response.status, detail)
-            data: dict[str, Any] = json.loads(await response.read())
-            return data
-    except (aiohttp.ClientError, TimeoutError) as error:
-        _LOGGER.warning("Snyk API request error on %s: %s", url, error)
-        raise _SnykApiError(url, None, str(error)) from error
-
-
-async def _snyk_api_get_all(
-    session: aiohttp.ClientSession,
-    api_url: str,
-    path: str,
-    params: dict[str, str] | list[tuple[str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    """Get all the entries of a paginated Snyk REST API collection, raises `_SnykApiError` on failure."""
-    entries: list[dict[str, Any]] = []
-    url: str | None = f"{api_url}/rest{path}"
-    request_params: dict[str, str] | list[tuple[str, str]] | None = [
-        *(params.items() if isinstance(params, dict) else params or []),
-        ("version", _SNYK_API_VERSION),
-        ("limit", "100"),
-    ]
-    while url is not None:
-        data = await _snyk_api_get(session, url, request_params)
-        entries.extend(data.get("data", []))
-        next_url = (data.get("links") or {}).get("next")
-        if not next_url:
-            break
-        url = str(next_url) if str(next_url).startswith("http") else f"{api_url}{next_url}"
-        # The next link already contains the query parameters
-        request_params = None
-    return entries
-
-
-async def _resolve_snyk_org_id(session: aiohttp.ClientSession, api_url: str) -> str | None:
-    """Resolve the configured Snyk organization (UUID or slug) to its UUID."""
-    org = settings.audit.snyk_org
-    orgs: list[dict[str, Any]] = []
-    if not org:
-        # No organization configured: use the single organization accessible with the token
-        orgs = await _snyk_api_get_all(session, api_url, "/orgs")
-        if len(orgs) == 1:
-            attributes = orgs[0].get("attributes") or {}
-            _LOGGER.info(
-                "Using the single Snyk organization accessible with the token: %s",
-                attributes.get("slug") or orgs[0]["id"],
-            )
-            return str(orgs[0]["id"])
-        _LOGGER.warning(
-            "No Snyk organization configured and %s organizations are accessible with the token, "
-            "set the snyk_org setting (SNYK_ORG) to select one, skip the Snyk projects cleanup",
-            len(orgs),
-        )
-        return None
-    if _UUID_RE.match(org):
-        return org
-    orgs = await _snyk_api_get_all(session, api_url, "/orgs")
-    for entry in orgs:
-        attributes = entry.get("attributes") or {}
-        if org in (attributes.get("slug"), attributes.get("name")):
-            return str(entry["id"])
-    _LOGGER.warning("The Snyk organization %s was not found through the API", org)
-    return None
-
-
-async def _resolve_snyk_target_ids(
-    session: aiohttp.ClientSession,
-    api_url: str,
-    org_id: str,
-    owner: str,
-    repository: str,
-) -> list[str]:
-    """Find the Snyk target IDs of a Git repository."""
-    repo_path = f"{owner}/{repository}".lower()
-    targets = await _snyk_api_get_all(session, api_url, f"/orgs/{org_id}/targets")
-    target_ids = []
-    for target in targets:
-        attributes = target.get("attributes") or {}
-        display_name = str(attributes.get("display_name") or "").lower()
-        if display_name == repo_path or display_name.endswith(
-            (f"/{repo_path}", f"{repo_path}.git", f":{repo_path}", f":{repo_path}.git")
-        ):
-            target_ids.append(str(target["id"]))
-    if not target_ids:
-        _LOGGER.info("No Snyk target found for the repository %s, skip the Snyk projects cleanup", repo_path)
-    return target_ids
-
-
-async def _snyk_resolve_targets(
-    session: aiohttp.ClientSession,
-    api_url: str,
-    owner: str,
-    repository: str,
-) -> tuple[str, list[str]] | None:
-    """Resolve the Snyk organization and the target IDs of a repository, None when not resolvable."""
-    org_id = await _resolve_snyk_org_id(session, api_url)
-    if org_id is None:
-        return None
-    target_ids = await _resolve_snyk_target_ids(session, api_url, org_id, owner, repository)
-    if not target_ids:
-        return None
-    return org_id, target_ids
-
-
-async def _snyk_list_projects(
-    session: aiohttp.ClientSession,
-    api_url: str,
-    org_id: str,
-    target_ids: list[str],
-    extra_params: list[tuple[str, str]] | None = None,
-) -> list[dict[str, Any]]:
-    """List the Snyk projects of the given targets."""
-    return await _snyk_api_get_all(
-        session,
-        api_url,
-        f"/orgs/{org_id}/projects",
-        [
-            *[("target_id", target_id) for target_id in target_ids],
-            *(extra_params or []),
-        ],
-    )
-
-
-async def _snyk_delete_projects(
-    session: aiohttp.ClientSession,
-    api_url: str,
-    org_id: str,
-    projects: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], int]:
-    """Delete Snyk projects, returns the successfully deleted ones and the number of failures."""
-
-    async def delete_one(project: dict[str, Any]) -> dict[str, Any] | None:
-        project_id = str(project["id"])
-        url = f"{api_url}/rest/orgs/{org_id}/projects/{project_id}"
-        try:
-            async with session.delete(url, params={"version": _SNYK_API_VERSION}) as response:
-                if response.ok:
-                    _LOGGER.debug("Snyk project %s deleted", project_id)
-                    return project
-                # A deletion failure on one project must not prevent the cleanup of the others
-                _LOGGER.warning(
-                    "Failed to delete the Snyk project %s: %s %s",
-                    project_id,
-                    response.status,
-                    (await response.text())[:200],
-                )
-        except (aiohttp.ClientError, TimeoutError):
-            # A network error on one project must not prevent the cleanup of the others
-            _LOGGER.warning("Failed to delete the Snyk project %s", project_id, exc_info=True)
-        return None
-
-    deleted = await asyncio.gather(*(delete_one(project) for project in projects))
-    successfully_deleted = [project for project in deleted if project is not None]
-    return successfully_deleted, len(deleted) - len(successfully_deleted)
-
-
-def _snyk_project_description(project: dict[str, Any]) -> str:
-    """Build a short description of a Snyk project for the reports."""
-    attributes = project.get("attributes") or {}
-    name = str(attributes.get("name") or project["id"])
-    target_file = attributes.get("target_file")
-    return f"{name} [{target_file}]" if target_file else name
-
-
-def _snyk_api_session(token: str) -> aiohttp.ClientSession:
-    """Build an authenticated aiohttp session for the Snyk REST API."""
-    return aiohttp.ClientSession(
-        headers={"Authorization": f"token {token}"},
-        timeout=aiohttp.ClientTimeout(total=settings.audit.timeouts.snyk_api.total_seconds()),
-    )
-
-
-async def snyk_cleanup_stale_projects(
-    owner: str,
-    repository: str,
-    branch: str,
-    monitored_before: dt.datetime,
-    result: list[module_utils.Message],
-) -> bool:
-    """
-    Delete the Snyk projects of a reference that were not refreshed by the latest monitor run.
-
-    This removes the projects of the dependency files that are not scanned anymore,
-    a reference grouping disappears from the Snyk UI when it does not contain any project.
-    Returns False when the cleanup could not be performed (Snyk API error).
-    """
-    api_config = _snyk_api_config()
-    if api_config is None:
-        return True
-    token, api_url = api_config
-    try:
-        async with _snyk_api_session(token) as session:
-            targets = await _snyk_resolve_targets(session, api_url, owner, repository)
-            if targets is None:
-                return True
-            org_id, target_ids = targets
-            projects = await _snyk_list_projects(
-                session,
-                api_url,
-                org_id,
-                target_ids,
-                [
-                    ("target_reference", branch),
-                    ("cli_monitored_before", _snyk_api_datetime(monitored_before)),
-                ],
-            )
-            stale_projects = [
-                project for project in projects if (project.get("attributes") or {}).get("origin") == "cli"
-            ]
-            if not stale_projects:
-                _LOGGER.debug("No stale Snyk project to remove for the reference %s", branch)
-                return True
-            deleted, failures = await _snyk_delete_projects(session, api_url, org_id, stale_projects)
-            if deleted:
-                _LOGGER.info(
-                    "Removed %s stale Snyk project(s) of the reference %s",
-                    len(deleted),
-                    branch,
-                )
-                message = module_utils.HtmlMessage(
-                    f"Removed {len(deleted)} stale Snyk project(s) of the reference {html.escape(branch)}: "
-                    + html.escape(", ".join(_snyk_project_description(project) for project in deleted))
-                )
-                message.title = "Snyk projects cleanup"
-                result.append(message)
-            return failures == 0
-    except _SnykApiError as error:
-        # The cleanup is best-effort: report the error instead of failing the audit job
-        _LOGGER.exception("The Snyk stale projects cleanup failed for %s/%s (%s)", owner, repository, branch)
-        message = module_utils.HtmlMessage(html.escape(f"Snyk projects cleanup failed: {error}"))
-        message.title = "Snyk projects cleanup"
-        result.append(message)
-        return False
-
-
-async def snyk_cleanup_removed_references(
-    owner: str, repository: str, known_versions: list[str]
-) -> tuple[list[str], bool]:
-    """
-    Delete all the Snyk projects whose target reference is not a supported version anymore.
-
-    Emptying a reference makes it disappear from the Snyk UI, returns the report entries
-    of the removed references and False when the cleanup could not be performed (Snyk API error).
-    """
-    api_config = _snyk_api_config()
-    if api_config is None:
-        return [], True
-    token, api_url = api_config
-    try:
-        async with _snyk_api_session(token) as session:
-            targets = await _snyk_resolve_targets(session, api_url, owner, repository)
-            if targets is None:
-                return [], True
-            org_id, target_ids = targets
-            projects = await _snyk_list_projects(session, api_url, org_id, target_ids)
-            removed_projects = [
-                project
-                for project in projects
-                if (project.get("attributes") or {}).get("origin") == "cli"
-                and (project.get("attributes") or {}).get("target_reference") not in known_versions
-            ]
-            if not removed_projects:
-                _LOGGER.debug("No Snyk reference to remove for the repository %s/%s", owner, repository)
-                return [], True
-            deleted, failures = await _snyk_delete_projects(session, api_url, org_id, removed_projects)
-            references: dict[str, int] = {}
-            for project in deleted:
-                reference = str((project.get("attributes") or {}).get("target_reference") or "")
-                references[reference] = references.get(reference, 0) + 1
-            return (
-                [
-                    f"Snyk reference `{reference}` ({number} projects)"
-                    for reference, number in sorted(references.items())
-                ],
-                failures == 0,
-            )
-    except _SnykApiError:
-        # The cleanup is best-effort: report the error instead of failing the audit job
-        _LOGGER.exception("The Snyk references cleanup failed for %s/%s", owner, repository)
-        return [], False
-
-
-async def snyk_cleanup_stale_projects_by_age(owner: str, repository: str) -> tuple[list[str], bool]:
-    """
-    Delete the Snyk projects of the repository that were not re-monitored for too long.
-
-    This removes, independently of the monitor runs result, the leftovers of dependency
-    files that are not scanned anymore (e.g. projects created with random names by past
-    runs) and the projects of references whose monitor fails for a long time.
-    Returns the report entries of the removed projects and False when the cleanup
-    could not be performed (Snyk API error).
-    """
-    api_config = _snyk_api_config()
-    if api_config is None:
-        return [], True
-    token, api_url = api_config
-    stale_age = settings.audit.snyk_api_stale_age
-    try:
-        async with _snyk_api_session(token) as session:
-            targets = await _snyk_resolve_targets(session, api_url, owner, repository)
-            if targets is None:
-                return [], True
-            org_id, target_ids = targets
-            monitored_before = dt.datetime.now(dt.UTC) - stale_age
-            projects = await _snyk_list_projects(
-                session,
-                api_url,
-                org_id,
-                target_ids,
-                [("cli_monitored_before", _snyk_api_datetime(monitored_before))],
-            )
-            stale_projects = [
-                project for project in projects if (project.get("attributes") or {}).get("origin") == "cli"
-            ]
-            if not stale_projects:
-                _LOGGER.debug(
-                    "No stale Snyk project by age to remove for the repository %s/%s", owner, repository
-                )
-                return [], True
-            deleted, failures = await _snyk_delete_projects(session, api_url, org_id, stale_projects)
-            if not deleted:
-                return [], failures == 0
-            _LOGGER.info(
-                "Removed %s stale Snyk project(s) of %s/%s not monitored since %s days",
-                len(deleted),
-                owner,
-                repository,
-                stale_age.days,
-            )
-            return [f"{len(deleted)} stale Snyk project(s) not monitored since {stale_age.days} days"], (
-                failures == 0
-            )
-    except _SnykApiError:
-        # The cleanup is best-effort: report the error instead of failing the audit job
-        _LOGGER.exception("The Snyk stale projects by age cleanup failed for %s/%s", owner, repository)
-        return [], False
-
-
-async def _snyk_test(
-    branch: str,
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    result: list[module_utils.Message],
-    env_no_debug: dict[str, str],
-    cwd: anyio.Path,
-    ignore_policy: bool = False,
-) -> tuple[
-    dict[str, int],
-    dict[str, int],
-    dict[str, str],
-    dict[str, set[str]],
-    bool,
-    dict[str, list[VulnerabilityData]],
-    bool,
-]:
-    # Test with human output
-    if not ignore_policy:
-        command = [
-            "snyk",
-            "test",
-            *local_config.get(
-                "test-arguments",
-                config.get("test-arguments", configuration.SNYK_TEST_ARGUMENTS_DEFAULT),
-            ),
-        ]
-        await module_utils.run_timeout(
-            command,
-            env_no_debug,
-            _TIMEOUT_SNYK,
-            "Snyk test (human)",
-            "Error while testing the project",
-            "Timeout while testing the project",
-            cwd,
-        )
-
-    command = [
-        "snyk",
-        "test",
-        "--json",
-        *local_config.get(
-            "test-arguments",
-            config.get("test-arguments", configuration.SNYK_TEST_ARGUMENTS_DEFAULT),
-        ),
-        *(["--ignore-policy"] if ignore_policy else []),
-    ]
-    test_json_str, _, message = await module_utils.run_timeout(
-        command,
-        env_no_debug,
-        _TIMEOUT_SNYK,
-        "Snyk test",
-        "Error while testing the project",
-        "Timeout while testing the project",
-        cwd,
-    )
-    if message is not None:
-        result.append(message)
-    # `snyk test` exits with 1 when it finds vulnerabilities, its success is not informative;
-    # an empty JSON output is a failed scan, not a clean project: the caller must not report
-    # `no vulnerabilities` on top of it.
-    scan_ok = bool(test_json_str)
-
-    if test_json_str:
-        message = module_utils.HtmlMessage(utils.format_json_str(test_json_str[:10000]))
-        message.title = "Snyk test JSON output"
-        _LOGGER.debug(message)
-    else:
-        _LOGGER.error(
-            "Snyk test JSON returned nothing on project %s branch %s",
-            module_utils.get_cwd(),
-            branch,
-        )
-
-    test_json = json.loads(test_json_str) if test_json_str else []
-
-    if not isinstance(test_json, list):
-        test_json = [test_json]
-
-    _LOGGER.debug("Start parsing the vulnerabilities")
-    high_vulnerabilities: dict[str, int] = {}
-    fixable_vulnerabilities: dict[str, int] = {}
-    fixable_vulnerabilities_summary: dict[str, str] = {}
-    fixable_files_npm: dict[str, set[str]] = {}
-    vulnerabilities_in_requirements = False
-    file_vulnerabilities: dict[str, list[VulnerabilityData]] = {}
-    for row in test_json:
-        if "error" in row:
-            _LOGGER.error(row["error"])
-            continue
-
-        message = module_utils.HtmlMessage(
-            "\n".join(
-                [
-                    f"Package manager: {row.get('packageManager', '-')}",
-                    f"Target file: {row.get('displayTargetFile', '-')}",
-                    f"Project path: {row.get('path', '-')}",
-                    row.get("summary", ""),
-                ],
-            ),
-        )
-        message.title = f"{row.get('summary', 'Snyk test')} in {row.get('displayTargetFile', '-')}."
-        _LOGGER.info(message)
-
-        package_manager = row.get("packageManager")
-
-        for vuln in row.get("vulnerabilities", []):
-            fixable = vuln.get("fixedIn", []) or vuln.get("isPatchable", False)
-            severity = vuln["severity"]
-            display = False
-            if fixable:
-                fixable_vulnerabilities[severity] = fixable_vulnerabilities.get(severity, 0) + 1
-                display = True
-            if severity in ("high", "critical"):
-                high_vulnerabilities[severity] = high_vulnerabilities.get(severity, 0) + 1
-                display = True
-            if not display:
-                continue
-            severity = vuln["severity"]
-            title = " ".join(
-                [
-                    f"[{severity.upper()}]",
-                    f"{vuln['packageName']}@{vuln['version']}:",
-                    vuln["id"],
-                    *(vuln.get("identifiers", {}).get("CWE", [])),
-                ],
-            )
-            if vuln.get("fixedIn", []):
-                title += " [Fixed in: " + ", ".join(vuln["fixedIn"]) + "]."
-            elif vuln.get("isUpgradable", False):
-                title += " [Upgradable]."
-            elif vuln.get("isPatchable", False):
-                title += " [Patch available]."
-            else:
-                title += "."
-            if vuln.get("fixedIn", []) or vuln.get("isUpgradable", False) or vuln.get("isPatchable", False):
-                fixable_vulnerabilities_summary[vuln["id"]] = title
-                if vuln.get("packageManager") == "npm":
-                    fixable_files_npm.setdefault(row.get("displayTargetFile"), set()).add(title)
-            elif package_manager == "pip":
-                vulnerabilities_in_requirements = True
-
-            target_file = row.get("displayTargetFile", "-")
-            cve_ids = vuln.get("identifiers", {}).get("CVE", [])
-            cwe_ids = vuln.get("identifiers", {}).get("CWE", [])
-            vuln_data = VulnerabilityData(
-                file=target_file,
-                package_name=vuln["packageName"],
-                package_version=vuln["version"],
-                package_manager=vuln.get("packageManager", ""),
-                severity=vuln["severity"],
-                snyk_id=vuln["id"],
-                cve_ids=cve_ids,
-                cwe_ids=cwe_ids,
-                title=title,
-                fixed_in=vuln.get("fixedIn", []),
-                is_upgradable=vuln.get("isUpgradable", False),
-                is_patchable=vuln.get("isPatchable", False),
-            )
-            existing_vulns = file_vulnerabilities.setdefault(target_file, [])
-            if not any(
-                v.snyk_id == vuln_data.snyk_id and v.package_version == vuln_data.package_version
-                for v in existing_vulns
-            ):
-                existing_vulns.append(vuln_data)
-
-    _LOGGER.debug("End parsing the vulnerabilities")
-    return (
-        high_vulnerabilities,
-        fixable_vulnerabilities,
-        fixable_vulnerabilities_summary,
-        fixable_files_npm,
-        vulnerabilities_in_requirements,
-        file_vulnerabilities,
-        scan_ok,
-    )
-
-
-async def _snyk_fix(
-    branch: str,
-    cwd: anyio.Path,
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    logs_url: str,
-    result: list[module_utils.Message],
-    env_no_debug: dict[str, str],
-    env_debug: dict[str, str],
-    fixable_vulnerabilities_summary: dict[str, str],
-    vulnerabilities_in_requirements: bool,
-) -> tuple[bool, module_utils.HtmlMessage | None]:
-    await module_utils.run_timeout(
-        ["poetry", "--version"],
-        os.environ.copy(),
-        _TIMEOUT_POETRY_VERSION,
-        "Poetry version",
-        "Error while getting the Poetry version",
-        "Timeout while getting the Poetry version",
-        cwd,
-        error=False,
-    )
-
-    snyk_fix_success = True
-    snyk_fix_message = None
-    command = ["git", "reset", "--hard"]
-    proc = await asyncio.create_subprocess_exec(*command, cwd=cwd)
-    async with asyncio.timeout(settings.audit.timeouts.git_reset_hard.total_seconds()):
-        await proc.communicate()
-    if fixable_vulnerabilities_summary or vulnerabilities_in_requirements:
-        command = [
-            "snyk",
-            "fix",
-            *local_config.get(
-                "fix-arguments",
-                config.get("fix-arguments", configuration.SNYK_FIX_ARGUMENTS_DEFAULT),
-            ),
-        ]
-        fix_message, snyk_fix_success, message = await module_utils.run_timeout(
-            command,
-            env_no_debug,
-            _TIMEOUT_SNYK_FIX,
-            "Snyk fix",
-            "Error while fixing the project",
-            "Timeout while fixing the project",
-            cwd,
-        )
-        if message is not None:
-            result.append(message)
-        if fix_message:
-            snyk_fix_message = module_utils.AnsiMessage(fix_message.strip())
-            snyk_fix_message.title = "snyk fix output"
-        if not snyk_fix_success:
-            await module_utils.run_timeout(
-                command,
-                env_debug,
-                _TIMEOUT_SNYK,
-                "Snyk fix (debug)",
-                "Error while fixing the project (debug)",
-                "Timeout while fixing the project (debug)",
-                cwd,
-            )
-
-            project = "-" if cwd is None else cwd.name
-            message = module_utils.HtmlMessage(
-                "<br>\n".join(
-                    [
-                        *fixable_vulnerabilities_summary.values(),
-                        f"Project: {project}:{branch}",
-                        f"See logs: {logs_url}",
-                    ],
-                ),
-            )
-            message.title = f"Unable to fix {len(fixable_vulnerabilities_summary)} vulnerabilities"
-            _LOGGER.warning(message)
-            result.append(message)
-
-    return snyk_fix_success, snyk_fix_message
-
-
-async def _npm_audit_fix(
-    fixable_files_npm: dict[str, set[str]],
-    result: list[module_utils.Message],
-    cwd: anyio.Path,
-    env: dict[str, str],
-) -> tuple[str, bool]:
-    messages: set[str] = set()
-    fix_success = True
-    for package_lock_file_name, file_messages in fixable_files_npm.items():
-        directory = (await (cwd / package_lock_file_name).absolute()).parent
-        messages.update(file_messages)
-        _LOGGER.debug("Fixing vulnerabilities in %s with npm audit fix", package_lock_file_name)
-        command = ["npm", "audit", "fix"]
-        _, success, message = await module_utils.run_timeout(
-            command,
-            env,
-            _TIMEOUT_NPM_AUDIT,
-            "Npm audit fix",
-            "Error while fixing the project",
-            "Timeout while fixing the project",
-            directory,
-        )
-        if message is not None:
-            result.append(message)
-        _LOGGER.debug("Fixing version in %s", package_lock_file_name)
-        # Remove the add '~' in the version in the package.json
-        async with await anyio.open_file(directory / "package.json", encoding="utf-8") as package_file:
-            package_json = json.load(io.StringIO(await package_file.read()))
-            for dependencies_type in ("dependencies", "devDependencies"):
-                for package, version in package_json.get(dependencies_type, {}).items():
-                    if version.startswith("^"):
-                        package_json[dependencies_type][package] = version[1:]
-        async with await anyio.open_file(directory / "package.json", "w", encoding="utf-8") as package_file:
-            string_io = io.StringIO()
-            json.dump(package_json, string_io, indent=2)
-            await package_file.write(string_io.getvalue())
-        _LOGGER.debug("Succeeded fix %s", package_lock_file_name)
-
-        fix_success &= success
-    return "\n".join(messages), fix_success
 
 
 def outdated_versions(
@@ -2013,65 +533,6 @@ async def dpkg(
         yaml.dump(versions_config, Dumper=yaml.SafeDumper),
         encoding="utf-8",
     )
-
-
-async def find_snyk_files(cwd: anyio.Path) -> list[anyio.Path]:
-    """Find all .snyk files in the repository."""
-    command = ["git", "ls-files", "**/.snyk"]
-    proc = await asyncio.create_subprocess_exec(
-        *command,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        cwd=cwd,
-    )
-    async with asyncio.timeout(settings.audit.timeouts.snyk_files.total_seconds()):
-        stdout, _ = await proc.communicate()
-    result = stdout.decode().strip()
-    return [cwd / f for f in result.split("\n") if f] if result else []
-
-
-async def parse_snyk_ignore_reasons(snyk_file: anyio.Path) -> dict[str, str]:
-    """Parse a .snyk file and return a dict mapping Snyk ID to ignore reason."""
-    if not await snyk_file.exists():
-        return {}
-    data = yaml.safe_load(await snyk_file.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        return {}
-    ignore = data.get("ignore", {})
-    if not isinstance(ignore, dict):
-        return {}
-    reasons: dict[str, str] = {}
-    for snyk_id, entries in ignore.items():
-        if isinstance(entries, list) and entries:
-            entry = entries[0]
-            if isinstance(entry, dict):
-                for details in entry.values():
-                    if isinstance(details, dict) and "reason" in details:
-                        reasons[str(snyk_id)] = details["reason"]
-                        break
-    return reasons
-
-
-async def snyk_test_ignored(
-    branch: str,
-    config: configuration.SnykConfiguration,
-    local_config: configuration.SnykConfiguration,
-    env: dict[str, str],
-    cwd: anyio.Path,
-) -> dict[str, list[VulnerabilityData]]:
-    """Run snyk test --json --ignore-policy and return file-grouped vulnerability data."""
-    env_no_debug = {**env}
-    result: list[module_utils.Message] = []
-    _, _, _, _, _, file_vulnerabilities, _ = await _snyk_test(
-        branch,
-        config,
-        local_config,
-        result,
-        env_no_debug,
-        cwd,
-        ignore_policy=True,
-    )
-    return file_vulnerabilities
 
 
 class TrivyVulnerability(BaseModel):
@@ -3108,7 +1569,7 @@ async def trivy_published_images(
 
 
 # ---------------------------------------------------------------------------
-# Trivy dependencies scan and fix (the Python, npm and Gradle replacements of the Snyk auto-fix)
+# Trivy dependencies scan and fix (the Python, npm and Gradle dependencies)
 # ---------------------------------------------------------------------------
 
 _TRIVY_PYTHON_TYPES = {"pip", "poetry", "pipenv"}
@@ -3275,7 +1736,7 @@ def parse_trivy_fs_report(stdout: str | None) -> list[DependencyVulnerability]:
 
 
 def _dependency_title(vulnerability: DependencyVulnerability) -> str:
-    """Build the dashboard title of a Trivy dependency vulnerability, like the Snyk one."""
+    """Build the dashboard title of a Trivy dependency vulnerability."""
     title = (
         f"[{vulnerability.severity.upper()}] "
         f"{vulnerability.package_name}@{vulnerability.installed_version}: "
@@ -3298,7 +1759,7 @@ def dependency_to_vulnerability_data(vulnerability: DependencyVulnerability) -> 
         package_version=vulnerability.installed_version,
         package_manager=vulnerability.dependency_type,
         severity=vulnerability.severity,
-        snyk_id=vulnerability.trivy_id,
+        vulnerability_id=vulnerability.trivy_id,
         cve_ids=vulnerability.cve_ids,
         cwe_ids=vulnerability.cwe_ids,
         title=_dependency_title(vulnerability),
@@ -3312,7 +1773,7 @@ def dependency_to_vulnerability_data(vulnerability: DependencyVulnerability) -> 
 def dependency_file_vulnerabilities(
     vulnerabilities: list[DependencyVulnerability],
 ) -> dict[str, list[VulnerabilityData]]:
-    """Group the Trivy dependency vulnerabilities by file, as the Snyk report structure."""
+    """Group the Trivy dependency vulnerabilities by file."""
     grouped: dict[str, list[VulnerabilityData]] = {}
     for vulnerability in sorted(vulnerabilities, key=_vulnerability_sort_key_dependency):
         grouped.setdefault(vulnerability.file, []).append(
@@ -3439,14 +1900,14 @@ def fixed_dependency_vulnerabilities(
     package, on any version: a vulnerability still reported on the bumped version is not a fix.
     """
     after_keys = {
-        (file_name, vulnerability.package_name, vulnerability.snyk_id)
+        (file_name, vulnerability.package_name, vulnerability.vulnerability_id)
         for file_name, vulnerabilities in after.items()
         for vulnerability in vulnerabilities
     }
     fixed: dict[str, list[VulnerabilityData]] = {}
     for file_name, vulnerabilities in before.items():
         for vulnerability in vulnerabilities:
-            if (file_name, vulnerability.package_name, vulnerability.snyk_id) in after_keys:
+            if (file_name, vulnerability.package_name, vulnerability.vulnerability_id) in after_keys:
                 continue
             fixed.setdefault(file_name, []).append(vulnerability)
     for vulnerabilities in fixed.values():
@@ -3598,7 +2059,7 @@ async def filter_python_incompatible_plans(
     npm_plans = [plan for plan in plans if plan.file.endswith("package-lock.json")]
     unique = sorted({(plan.package_name, plan.target_version) for plan in python_plans})
     requires_python: dict[tuple[str, str], str | None] = {}
-    timeout = aiohttp.ClientTimeout(total=settings.audit.timeouts.snyk_api.total_seconds())
+    timeout = aiohttp.ClientTimeout(total=settings.audit.timeouts.pypi_api.total_seconds())
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with asyncio.TaskGroup() as group:
             fetch_tasks = {
@@ -4614,7 +3075,7 @@ async def trivy_filesystem(
         config.get("fix-severity-threshold", configuration.TRIVY_FILESYSTEM_FIX_SEVERITY_THRESHOLD_DEFAULT),
     )
     files_no_fix = local_config.get("files-no-fix", config.get("files-no-fix", []))
-    auto_fix = local_config.get("auto-fix", config.get("auto-fix", configuration.AUTOMATIC_FIX0_DEFAULT))
+    auto_fix = local_config.get("auto-fix", config.get("auto-fix", configuration.AUTOMATIC_FIX_DEFAULT))
 
     before, scan_success = await _trivy_fs_scan(
         env, cwd, ignore_policies=False, message_title=f"Trivy dependencies scan {branch}"
