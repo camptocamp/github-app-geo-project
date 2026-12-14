@@ -131,8 +131,8 @@ RUN mkdir /var/www \
 # into `PYENV_ROOT/versions` (`/opt/pyenv/versions`, the `emptyDir` volume in
 # production). The build dependencies are kept in the image so pyenv can compile
 # from source when no prebuilt binary is available.
-# The bootstrap `python` shim makes `<pyenv root>/shims/python` (used by the Snyk
-# `--command` arguments) always resolvable, even on a fresh volume before any lazy
+# The bootstrap `python` shim makes `<pyenv root>/shims/python` (used by the audit
+# tools running on the branch Python) always resolvable, even on a fresh volume before any lazy
 # `pyenv install`; it delegates to `pyenv exec` and is replaced by the real shims
 # on the first `pyenv install` (rehash).
 RUN --mount=type=cache,target=/var/lib/apt/lists \

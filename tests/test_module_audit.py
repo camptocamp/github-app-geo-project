@@ -4,7 +4,6 @@
 
 import asyncio
 import base64
-import contextlib
 import datetime as dt
 import json
 import logging
@@ -12,19 +11,21 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import anyio
 import githubkit.exception
 import githubkit_schemas.latest.models
 import pytest
+import yaml
 from multi_repo_automation.editor import JSON5List
 
 from github_app_geo_project import module
 from github_app_geo_project.module import utils as module_utils
 from github_app_geo_project.module.audit import (
     _PRIORITY_TRIVY_FILESYSTEM,
+    _TRIVY_FILESYSTEM_KEY,
     Audit,
     _create_pull_request_if_changes,
     _dashboard_vuln_section_versions,
@@ -34,8 +35,9 @@ from github_app_geo_project.module.audit import (
     _IntermediateStatus,
     _OutputRendererData,
     _pinned_vulnerabilities_markdown,
+    _process_config_migration,
+    _process_dpkg,
     _process_renovate,
-    _process_snyk_dpkg,
     _process_trivy,
     _process_trivy_filesystem,
     _process_trivy_published,
@@ -57,7 +59,6 @@ from github_app_geo_project.module.audit import (
 )
 from github_app_geo_project.module.audit import utils as audit_utils
 from github_app_geo_project.module.audit.utils import VulnerabilityData
-from github_app_geo_project.settings import settings
 from github_app_geo_project.templates import render_template
 
 
@@ -611,7 +612,7 @@ async def test_process_close_pull_request_issues_action() -> None:
     event_data = Mock()
     event_data.pull_request = Mock()
     event_data.pull_request.number = 42
-    event_data.pull_request.title = "Audit Snyk check/fix prod-2-9-advance"
+    event_data.pull_request.title = "Audit Trivy filesystem check/fix prod-2-9-advance"
 
     with (
         patch("githubkit.webhooks.parse_obj", return_value=event_data),
@@ -674,7 +675,7 @@ def test_vulnerability_data_structure() -> None:
         package_version="3.2.0",
         package_manager="pip",
         severity="high",
-        snyk_id="SNYK-PYTHON-DJANGO-123456",
+        vulnerability_id="SNYK-PYTHON-DJANGO-123456",
         cve_ids=["CVE-2024-12345"],
         cwe_ids=["CWE-79"],
         title="[HIGH] django@3.2.0: [CVE-2024-12345]",
@@ -697,57 +698,8 @@ def test_severity_order() -> None:
     assert SEVERITY_ORDER["high"] < SEVERITY_ORDER["critical"]
 
 
-def test_ecosystem_map() -> None:
-    """Test GitHub ecosystem mapping."""
-    from github_app_geo_project.module.audit.utils import ECOSYSTEM_MAP
-
-    assert ECOSYSTEM_MAP["pip"] == "pip"
-    assert ECOSYSTEM_MAP["npm"] == "npm"
-    assert ECOSYSTEM_MAP["gomodules"] == "go"
-    assert ECOSYSTEM_MAP["cargo"] == "rust"
-    assert ECOSYSTEM_MAP.get("unknown", "other") == "other"
-
-
-def test_get_severity_config() -> None:
-    """Test severity config retrieval with fallback."""
-    from github_app_geo_project.module.audit.utils import get_severity_config
-
-    config: dict = {}
-    local_config: dict = {}
-
-    result = get_severity_config(config, local_config, "dashboard-severity-threshold", "medium")
-    assert result == "medium"
-
-    config["dashboard-severity-threshold"] = "high"
-    result = get_severity_config(config, local_config, "dashboard-severity-threshold", "medium")
-    assert result == "high"
-
-    local_config["dashboard-severity-threshold"] = "critical"
-    result = get_severity_config(config, local_config, "dashboard-severity-threshold", "medium")
-    assert result == "critical"
-
-
-def test_get_excluded_files() -> None:
-    """Test excluded files config retrieval."""
-    from github_app_geo_project.module.audit.utils import get_excluded_files
-
-    config: dict = {}
-    local_config: dict = {}
-
-    result = get_excluded_files(config, local_config)
-    assert result == []
-
-    config["excluded-files"] = [r"dev-.*\.txt"]
-    result = get_excluded_files(config, local_config)
-    assert result == [r"dev-.*\.txt"]
-
-    local_config["excluded-files"] = [r"test-.*\.txt"]
-    result = get_excluded_files(config, local_config)
-    assert result == [r"test-.*\.txt"]
-
-
 def test_vulnerability_deduplication() -> None:
-    """Test that VulnerabilityData with same (snyk_id, package_version) for the same file is deduplicated."""
+    """Test that VulnerabilityData with same (vulnerability_id, package_version) for the same file is deduplicated."""
 
     vuln1 = VulnerabilityData(
         file="pyproject.toml",
@@ -755,7 +707,7 @@ def test_vulnerability_deduplication() -> None:
         package_version="24.3.0",
         package_manager="pip",
         severity="high",
-        snyk_id="SNYK-PYTHON-BLACK-15518063",
+        vulnerability_id="SNYK-PYTHON-BLACK-15518063",
         cve_ids=["CVE-2024-12345"],
         cwe_ids=["CWE-22"],
         title="[HIGH] black@24.3.0: [SNYK-PYTHON-BLACK-15518063]",
@@ -769,7 +721,7 @@ def test_vulnerability_deduplication() -> None:
         package_version="24.3.0",
         package_manager="pip",
         severity="high",
-        snyk_id="SNYK-PYTHON-BLACK-15518063",
+        vulnerability_id="SNYK-PYTHON-BLACK-15518063",
         cve_ids=["CVE-2024-12345"],
         cwe_ids=["CWE-22"],
         title="[HIGH] black@24.3.0: [SNYK-PYTHON-BLACK-15518063]",
@@ -783,7 +735,7 @@ def test_vulnerability_deduplication() -> None:
         package_version="24.3.0",
         package_manager="pip",
         severity="high",
-        snyk_id="SNYK-PYTHON-BLACK-15518063",
+        vulnerability_id="SNYK-PYTHON-BLACK-15518063",
         cve_ids=["CVE-2024-12345"],
         cwe_ids=["CWE-22"],
         title="[HIGH] black@24.3.0: [SNYK-PYTHON-BLACK-15518063]",
@@ -795,11 +747,14 @@ def test_vulnerability_deduplication() -> None:
     file_vulnerabilities: dict[str, list[VulnerabilityData]] = {}
     for vuln in [vuln1, vuln2, vuln3]:
         existing = file_vulnerabilities.setdefault(vuln.file, [])
-        if not any(v.snyk_id == vuln.snyk_id and v.package_version == vuln.package_version for v in existing):
+        if not any(
+            v.vulnerability_id == vuln.vulnerability_id and v.package_version == vuln.package_version
+            for v in existing
+        ):
             existing.append(vuln)
 
     assert len(file_vulnerabilities["pyproject.toml"]) == 1
-    assert file_vulnerabilities["pyproject.toml"][0].snyk_id == "SNYK-PYTHON-BLACK-15518063"
+    assert file_vulnerabilities["pyproject.toml"][0].vulnerability_id == "SNYK-PYTHON-BLACK-15518063"
 
 
 def test_vulnerability_deduplication_different_versions() -> None:
@@ -811,7 +766,7 @@ def test_vulnerability_deduplication_different_versions() -> None:
         package_version="24.3.0",
         package_manager="pip",
         severity="high",
-        snyk_id="SNYK-PYTHON-BLACK-15518063",
+        vulnerability_id="SNYK-PYTHON-BLACK-15518063",
         cve_ids=["CVE-2024-12345"],
         cwe_ids=["CWE-22"],
         title="[HIGH] black@24.3.0: [SNYK-PYTHON-BLACK-15518063]",
@@ -825,7 +780,7 @@ def test_vulnerability_deduplication_different_versions() -> None:
         package_version="26.3.1",
         package_manager="pip",
         severity="high",
-        snyk_id="SNYK-PYTHON-BLACK-15518063",
+        vulnerability_id="SNYK-PYTHON-BLACK-15518063",
         cve_ids=["CVE-2024-12345"],
         cwe_ids=["CWE-22"],
         title="[HIGH] black@26.3.1: [SNYK-PYTHON-BLACK-15518063]",
@@ -837,7 +792,10 @@ def test_vulnerability_deduplication_different_versions() -> None:
     file_vulnerabilities: dict[str, list[VulnerabilityData]] = {}
     for vuln in [vuln1, vuln2]:
         existing = file_vulnerabilities.setdefault(vuln.file, [])
-        if not any(v.snyk_id == vuln.snyk_id and v.package_version == vuln.package_version for v in existing):
+        if not any(
+            v.vulnerability_id == vuln.vulnerability_id and v.package_version == vuln.package_version
+            for v in existing
+        ):
             existing.append(vuln)
 
     assert len(file_vulnerabilities["pyproject.toml"]) == 2
@@ -850,10 +808,10 @@ def test_issue_body_cleanup() -> None:
     DashboardIssue = module_utils.DashboardIssue
 
     issue = DashboardIssue(
-        "## Audit (Snyk/dpkg/Renovate)\n"
+        "## Audit (dpkg/Renovate/Trivy)\n"
         "\n"
         "- [ ] <!-- outdated --> Check outdated version\n"
-        "- [ ] <!-- snyk --> Check security vulnerabilities with Snyk\n"
+        "- [ ] <!-- trivy-filesystem --> Check security vulnerabilities in the dependencies with Trivy\n"
         "- [ ] <!-- dpkg --> Update dpkg packages\n"
         "\n"
         "==== pyproject.toml\n"
@@ -867,7 +825,7 @@ def test_issue_body_cleanup() -> None:
     assert "==== requirements.txt" not in result
     assert "[HIGH]" not in result
     assert "Check outdated version" in result
-    assert "Check security vulnerabilities with Snyk" in result
+    assert "Check security vulnerabilities in the dependencies with Trivy" in result
     assert "Update dpkg packages" in result
 
 
@@ -1100,229 +1058,6 @@ async def test_select_node_version_resolve_failure(tmp_path: Path) -> None:
     assert env["PATH"] == "/usr/bin"
 
 
-@pytest.mark.asyncio
-async def test_npm_audit_fix_uses_env(tmp_path: Path) -> None:
-    """_npm_audit_fix should run npm with the given environment (the repository Node.js version)."""
-    (tmp_path / "package.json").write_text('{"dependencies": {"foo": "^1.0.0"}}')
-    (tmp_path / "package-lock.json").write_text("{}")
-    env = {"PATH": "/opt/fnm/node-versions/v24.11.0/installation/bin:/usr/bin"}
-
-    with patch(
-        "github_app_geo_project.module.utils.run_timeout",
-        new=AsyncMock(return_value=("", True, None)),
-    ) as mock_run_timeout:
-        messages, success = await audit_utils._npm_audit_fix(
-            {"package-lock.json": {"[HIGH] foo@1.0.0: SNYK-JS-FOO-1"}},
-            [],
-            anyio.Path(str(tmp_path)),
-            env,
-        )
-
-    assert success is True
-    assert messages == "[HIGH] foo@1.0.0: SNYK-JS-FOO-1"
-    assert mock_run_timeout.await_args_list[0].args[0] == ["npm", "audit", "fix"]
-    assert mock_run_timeout.await_args_list[0].args[1] is env
-
-
-def _make_snyk_vulnerability() -> VulnerabilityData:
-    return VulnerabilityData(
-        file="pyproject.toml",
-        package_name="django",
-        package_version="3.2.0",
-        package_manager="pip",
-        severity="high",
-        snyk_id="SNYK-PYTHON-DJANGO-123456",
-        cve_ids=["CVE-2024-12345"],
-        cwe_ids=["CWE-79"],
-        title="[HIGH] django@3.2.0: [CVE-2024-12345]",
-        fixed_in=["3.2.1"],
-        is_upgradable=True,
-        is_patchable=False,
-    )
-
-
-def _make_freeze_proc_mock() -> MagicMock:
-    mock_proc = MagicMock()
-    mock_proc.communicate = AsyncMock(return_value=(b"", b""))
-    mock_proc.wait = AsyncMock(return_value=None)
-    mock_proc.returncode = 0
-    return mock_proc
-
-
-@pytest.mark.parametrize(
-    ("local_config", "expect_fix"),
-    [({}, False), ({"auto-fix": False}, False), ({"auto-fix": True}, True)],
-)
-@pytest.mark.asyncio
-async def test_snyk_auto_fix(tmp_path: Path, local_config: dict, expect_fix: bool) -> None:
-    """With `auto-fix` disabled the fix commands are skipped, the vulnerabilities are only reported."""
-    env = {"HOME": str(tmp_path), "PATH": "/usr/bin"}
-    test_result = (
-        {"high": 1},
-        {"high": 1},
-        {"pyproject.toml": "[HIGH] django@3.2.0: SNYK-JS-FOO-1"},
-        {},
-        False,
-        {"pyproject.toml": [_make_snyk_vulnerability()]},
-        True,
-    )
-
-    with (
-        patch.object(audit_utils, "_select_java_version", new=AsyncMock()),
-        patch.object(audit_utils, "_select_node_version", new=AsyncMock()),
-        patch.object(audit_utils, "_install_requirements_dependencies", new=AsyncMock()),
-        patch.object(audit_utils, "_install_pipenv_dependencies", new=AsyncMock()),
-        patch.object(audit_utils, "_install_poetry_dependencies", new=AsyncMock(return_value=[])),
-        patch.object(audit_utils, "_snyk_monitor", new=AsyncMock(return_value=True)),
-        patch.object(audit_utils, "snyk_cleanup_stale_projects", new=AsyncMock()),
-        patch.object(audit_utils, "_snyk_test", new=AsyncMock(return_value=test_result)),
-        patch.object(audit_utils, "_snyk_fix", new=AsyncMock(return_value=(True, None))) as mock_snyk_fix,
-        patch.object(
-            audit_utils, "_npm_audit_fix", new=AsyncMock(return_value=(None, True))
-        ) as mock_npm_audit_fix,
-        patch.object(audit_utils, "_cleanup_poetry_envs", new=AsyncMock()),
-        patch.object(
-            audit_utils.module_utils,
-            "run_timeout",
-            new=AsyncMock(return_value=("", True, None)),
-        ),
-        patch(
-            "asyncio.create_subprocess_exec",
-            new=AsyncMock(return_value=_make_freeze_proc_mock()),
-        ),
-    ):
-        result = await audit_utils.snyk(
-            "1.0",
-            "owner",
-            "repository",
-            {},
-            {},
-            {},
-            local_config,
-            "https://example.com/logs/1",
-            env,
-            anyio.Path(str(tmp_path)),
-        )
-
-    if expect_fix:
-        mock_snyk_fix.assert_awaited_once()
-        mock_npm_audit_fix.assert_awaited_once()
-        assert not any(message.title == "Auto-fix disabled" for message in result.messages)
-    else:
-        mock_snyk_fix.assert_not_awaited()
-        mock_npm_audit_fix.assert_not_awaited()
-        assert any(message.title == "Auto-fix disabled" for message in result.messages)
-    # No fix applied and no rescan: nothing fixed, the vulnerabilities of the scan are reported
-    assert result.fixed_vulnerabilities == {}
-    assert result.pinned_vulnerabilities == {}
-    assert result.vulnerabilities == test_result[5]
-    assert result.success is True
-
-
-@contextlib.contextmanager
-def _mock_snyk_helpers(tmp_path: Path, test_result: tuple):
-    """Patch every side-effecting helper of `snyk` and return only the mocked `_snyk_test`."""
-    with (
-        patch.object(audit_utils, "_select_java_version", new=AsyncMock()),
-        patch.object(audit_utils, "_select_node_version", new=AsyncMock()),
-        patch.object(audit_utils, "_install_requirements_dependencies", new=AsyncMock()),
-        patch.object(audit_utils, "_install_pipenv_dependencies", new=AsyncMock()),
-        patch.object(audit_utils, "_install_poetry_dependencies", new=AsyncMock(return_value=[])),
-        patch.object(audit_utils, "_snyk_monitor", new=AsyncMock(return_value=True)),
-        patch.object(audit_utils, "snyk_cleanup_stale_projects", new=AsyncMock()),
-        patch.object(audit_utils, "_snyk_test", new=AsyncMock(return_value=test_result)),
-        patch.object(audit_utils, "_snyk_fix", new=AsyncMock(return_value=(True, None))),
-        patch.object(audit_utils, "_npm_audit_fix", new=AsyncMock(return_value=(None, True))),
-        patch.object(audit_utils, "_cleanup_poetry_envs", new=AsyncMock()),
-        patch.object(
-            audit_utils.module_utils,
-            "run_timeout",
-            new=AsyncMock(return_value=("", True, None)),
-        ),
-        patch(
-            "asyncio.create_subprocess_exec",
-            new=AsyncMock(return_value=_make_freeze_proc_mock()),
-        ),
-    ):
-        yield
-
-
-@pytest.mark.asyncio
-async def test_snyk_summary_severity_order(tmp_path: Path) -> None:
-    """The Snyk dashboard messages are sorted by decreasing severity within each group."""
-    test_result = (
-        {"high": 2, "critical": 1, "low": 3},
-        {"medium": 4, "critical": 1, "low": 2, "high": 3},
-        {},
-        {},
-        False,
-        {},
-        True,
-    )
-    with _mock_snyk_helpers(tmp_path, test_result):
-        result = await audit_utils.snyk(
-            "1.0",
-            "owner",
-            "repository",
-            {},
-            {},
-            {},
-            {},
-            "https://example.com/logs/1",
-            {"HOME": str(tmp_path), "PATH": "/usr/bin"},
-            anyio.Path(str(tmp_path)),
-        )
-    assert result.short_messages == [
-        "1 critical vulnerabilities",
-        "2 high vulnerabilities",
-        "3 low vulnerabilities",
-        "1 critical vulnerabilities can be fixed",
-        "3 high vulnerabilities can be fixed",
-        "4 medium vulnerabilities can be fixed",
-        "2 low vulnerabilities can be fixed",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_snyk_no_vulnerabilities_clean(tmp_path: Path) -> None:
-    """A successful scan without any vulnerability displays the explicit clean message."""
-    test_result = ({}, {}, {}, {}, False, {}, True)
-    with _mock_snyk_helpers(tmp_path, test_result):
-        result = await audit_utils.snyk(
-            "1.0",
-            "owner",
-            "repository",
-            {},
-            {},
-            {},
-            {},
-            "https://example.com/logs/1",
-            {"HOME": str(tmp_path), "PATH": "/usr/bin"},
-            anyio.Path(str(tmp_path)),
-        )
-    assert result.short_messages == ["no vulnerabilities"]
-
-
-@pytest.mark.asyncio
-async def test_snyk_failed_scan_is_not_clean(tmp_path: Path) -> None:
-    """A failed Snyk scan (empty JSON) must not report the project as clean."""
-    test_result = ({}, {}, {}, {}, False, {}, False)
-    with _mock_snyk_helpers(tmp_path, test_result):
-        result = await audit_utils.snyk(
-            "1.0",
-            "owner",
-            "repository",
-            {},
-            {},
-            {},
-            {},
-            "https://example.com/logs/1",
-            {"HOME": str(tmp_path), "PATH": "/usr/bin"},
-            anyio.Path(str(tmp_path)),
-        )
-    assert result.short_messages == []
-
-
 async def _aiter(items):
     for item in items:
         yield item
@@ -1374,25 +1109,15 @@ async def test_process_cleanup_everything_clean() -> None:
     """Without leftovers the cleanup job reports a clean situation."""
     context = _cleanup_context(
         ["1.2", "master"],
-        [_named_mock(name="ghci/audit/snyk/1.2"), _named_mock(name="ghci/audit/renovate/master")],
+        [_named_mock(name="ghci/audit/renovate/master"), _named_mock(name="ghci/audit/trivy-filesystem/1.2")],
         [],
-        [_named_mock(name="snyk-1.2")],
+        [_named_mock(name="trivy-filesystem-1.2")],
     )
 
-    with (
-        patch(
-            "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
-            new=AsyncMock(),
-        ) as mock_close,
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_removed_references",
-            new=AsyncMock(return_value=([], True)),
-        ),
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_stale_projects_by_age",
-            new=AsyncMock(return_value=([], True)),
-        ),
-    ):
+    with patch(
+        "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
+        new=AsyncMock(),
+    ) as mock_close:
         result = await Audit().process(context)
 
     mock_close.assert_not_awaited()
@@ -1411,7 +1136,7 @@ async def test_process_cleanup_removes_leftovers() -> None:
     """The cleanup job closes the leftovers of versions removed from SECURITY.md and reports them."""
     issues = [
         _named_mock(
-            title="Pull request Audit Snyk check/fix 1.1 is open for 14 days",
+            title="Pull request Audit Trivy filesystem check/fix 1.1 is open for 14 days",
             number=101,
             html_url="https://github.com/owner/repo/issues/101",
         ),
@@ -1421,7 +1146,7 @@ async def test_process_cleanup_removes_leftovers() -> None:
             html_url="https://github.com/owner/repo/issues/102",
         ),
         _named_mock(
-            title="Pull request Audit Snyk check/fix 1.2 is open for 6 days",
+            title="Pull request Audit Trivy filesystem check/fix 1.2 is open for 6 days",
             number=103,
             html_url="https://github.com/owner/repo/issues/103",
         ),
@@ -1429,32 +1154,22 @@ async def test_process_cleanup_removes_leftovers() -> None:
     context = _cleanup_context(
         ["1.2", "master"],
         [
-            _named_mock(name="ghci/audit/snyk/1.1"),
+            _named_mock(name="ghci/audit/trivy-filesystem/1.1"),
             _named_mock(name="ghci/audit/renovate/2.0"),
-            _named_mock(name="ghci/audit/snyk/1.2"),
+            _named_mock(name="ghci/audit/trivy-filesystem/1.2"),
         ],
         issues,
-        [_named_mock(name="snyk-1.1"), _named_mock(name="snyk-1.2")],
+        [_named_mock(name="trivy-filesystem-1.1"), _named_mock(name="trivy-filesystem-1.2")],
     )
 
-    with (
-        patch(
-            "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
-            new=AsyncMock(),
-        ) as mock_close,
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_removed_references",
-            new=AsyncMock(return_value=(["Snyk reference `1.1` (2 projects)"], True)),
-        ) as mock_snyk_cleanup,
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_stale_projects_by_age",
-            new=AsyncMock(return_value=(["2 stale Snyk project(s) not monitored since 7 days"], True)),
-        ) as mock_snyk_stale,
-    ):
+    with patch(
+        "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
+        new=AsyncMock(),
+    ) as mock_close:
         result = await Audit().process(context)
 
     assert [list(call.args)[:2] for call in mock_close.await_args_list] == [
-        ["ghci/audit/snyk/1.1", "Audit Snyk check/fix 1.1"],
+        ["ghci/audit/trivy-filesystem/1.1", f"Audit {_TRIVY_FILESYSTEM_KEY} 1.1"],
         ["ghci/audit/renovate/2.0", "Audit Cleanup Renovate configuration for version 2.0"],
     ]
     closed_issues = [
@@ -1464,17 +1179,54 @@ async def test_process_cleanup_removes_leftovers() -> None:
     assert closed_issues == [101, 102]
     context.session.delete.assert_awaited_once()
     assert context.session.delete.await_args is not None
-    assert context.session.delete.await_args.args[0].name == "snyk-1.1"
+    assert context.session.delete.await_args.args[0].name == "trivy-filesystem-1.1"
     context.session.commit.assert_awaited_once()
-    mock_snyk_cleanup.assert_awaited_once_with("owner", "repo", ["1.2", "master"])
-    mock_snyk_stale.assert_awaited_once_with("owner", "repo")
     assert result.check_output is not None
-    assert result.check_output["summary"] == "Cleanup: 7 leftover(s) removed"
-    assert "snyk-1.1" in result.check_output["text"]
-    assert "Snyk reference `1.1`" in result.check_output["text"]
-    assert "2 stale Snyk project(s)" in result.check_output["text"]
+    assert result.check_output["summary"] == "Cleanup: 5 leftover(s) removed"
+    assert "trivy-filesystem-1.1" in result.check_output["text"]
     assert result.intermediate_status is not None
-    assert result.intermediate_status.status.types["Cleanup"].summary == "7 leftover(s) removed"
+    assert result.intermediate_status.status.types["Cleanup"].summary == "5 leftover(s) removed"
+
+
+@pytest.mark.asyncio
+async def test_process_cleanup_removes_snyk_leftovers_of_supported_versions() -> None:
+    """The leftovers of the removed Snyk audit are cleaned on every version."""
+    issues = [
+        _named_mock(
+            title="Pull request Audit Snyk check/fix 1.2 is open for 6 days",
+            number=101,
+            html_url="https://github.com/owner/repo/issues/101",
+        ),
+    ]
+    context = _cleanup_context(
+        ["1.2", "master"],
+        [_named_mock(name="ghci/audit/snyk/1.2")],
+        issues,
+        [_named_mock(name="snyk-1.2")],
+    )
+
+    with patch(
+        "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
+        new=AsyncMock(),
+    ) as mock_close:
+        result = await Audit().process(context)
+
+    mock_close.assert_awaited_once_with(
+        "ghci/audit/snyk/1.2",
+        "Audit Snyk check/fix 1.2",
+        context.github_project,
+    )
+    closed_issues = [
+        call.kwargs["issue_number"]
+        for call in context.github_project.aio_github.rest.issues.async_update.await_args_list
+    ]
+    assert closed_issues == [101]
+    context.session.delete.assert_awaited_once()
+    assert context.session.delete.await_args is not None
+    assert context.session.delete.await_args.args[0].name == "snyk-1.2"
+    assert result.check_output is not None
+    assert result.check_output["summary"] == "Cleanup: 3 leftover(s) removed"
+    assert "snyk-1.2" in result.check_output["text"]
 
 
 @pytest.mark.asyncio
@@ -1491,19 +1243,9 @@ async def test_process_cleanup_trivy_images_detail_outputs() -> None:
         ],
     )
 
-    with (
-        patch(
-            "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
-            new=AsyncMock(),
-        ),
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_removed_references",
-            new=AsyncMock(return_value=([], True)),
-        ),
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_stale_projects_by_age",
-            new=AsyncMock(return_value=([], True)),
-        ),
+    with patch(
+        "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
+        new=AsyncMock(),
     ):
         result = await Audit().process(context)
 
@@ -1518,58 +1260,16 @@ async def test_process_cleanup_without_known_versions_clears_dashboard() -> None
     """Without any known version (SECURITY.md removed) all the checks are removed from the dashboard."""
     context = _cleanup_context(None, [], [], [])
 
-    with (
-        patch(
-            "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
-            new=AsyncMock(),
-        ),
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_removed_references",
-            new=AsyncMock(return_value=([], True)),
-        ) as mock_snyk_cleanup,
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_stale_projects_by_age",
-            new=AsyncMock(return_value=([], True)),
-        ),
+    with patch(
+        "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
+        new=AsyncMock(),
     ):
         result = await Audit().process(context)
 
-    mock_snyk_cleanup.assert_awaited_once_with("owner", "repo", [])
     assert result.dashboard is not None
     assert "<!-- outdated -->" not in result.dashboard
     assert "<!-- snyk -->" not in result.dashboard
     assert "<!-- dpkg -->" not in result.dashboard
-
-
-@pytest.mark.asyncio
-async def test_process_cleanup_snyk_api_error_reported() -> None:
-    """A Snyk API error is reported in the cleanup summary and the transversal status is in error."""
-    context = _cleanup_context(["1.2", "master"], [], [], [])
-
-    with (
-        patch(
-            "github_app_geo_project.module.audit.module_utils.close_pull_request_issues",
-            new=AsyncMock(),
-        ),
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_removed_references",
-            new=AsyncMock(return_value=([], False)),
-        ),
-        patch(
-            "github_app_geo_project.module.audit.utils.snyk_cleanup_stale_projects_by_age",
-            new=AsyncMock(return_value=([], True)),
-        ),
-    ):
-        result = await Audit().process(context)
-
-    assert result.success is True
-    assert result.check_output is not None
-    assert result.check_output["summary"] == "Cleanup: Snyk API error(s)"
-    assert "Snyk API error(s), see the logs" in result.check_output["text"]
-    assert result.intermediate_status is not None
-    cleanup_status = result.intermediate_status.status.types["Cleanup"]
-    assert cleanup_status.status == "error"
-    assert cleanup_status.summary == "Snyk API error(s)"
 
 
 @pytest.mark.asyncio
@@ -1585,7 +1285,7 @@ async def test_update_transversal_status_prunes_stale_types() -> None:
             "owner/repo": _TransversalStatusRepo(
                 types={
                     "Outdated version": _TransversalStatusTool(name="Outdated version", status="success"),
-                    "Snyk check/fix 1.1": _TransversalStatusTool(name="Snyk check/fix 1.1", status="success"),
+                    "Trivy images 1.1": _TransversalStatusTool(name="Trivy images 1.1", status="success"),
                     "Dpkg 1.1": _TransversalStatusTool(name="Dpkg 1.1", status="success"),
                 }
             )
@@ -1593,14 +1293,14 @@ async def test_update_transversal_status_prunes_stale_types() -> None:
     )
     intermediate = _IntermediateStatus(
         status=_TransversalStatusRepo(),
-        known_types=["Outdated version", "Snyk check/fix 1.2", "Cleanup"],
+        known_types=["Outdated version", "Trivy images 1.2", "Cleanup"],
     )
 
     result = await Audit().update_transversal_status(context, intermediate, transversal)
 
     types = result.repositories["owner/repo"].types
     assert "Outdated version" in types
-    assert "Snyk check/fix 1.1" not in types
+    assert "Trivy images 1.1" not in types
     assert "Dpkg 1.1" not in types
 
 
@@ -1616,7 +1316,7 @@ async def test_update_transversal_status_merges_without_known_types() -> None:
         repositories={
             "owner/repo": _TransversalStatusRepo(
                 types={
-                    "Snyk check/fix 1.1": _TransversalStatusTool(name="Snyk check/fix 1.1", status="success"),
+                    "Trivy images 1.1": _TransversalStatusTool(name="Trivy images 1.1", status="success"),
                 }
             )
         },
@@ -1624,7 +1324,7 @@ async def test_update_transversal_status_merges_without_known_types() -> None:
     intermediate = _IntermediateStatus(
         status=_TransversalStatusRepo(
             types={
-                "Snyk check/fix 1.2": _TransversalStatusTool(name="Snyk check/fix 1.2", status="success"),
+                "Trivy images 1.2": _TransversalStatusTool(name="Trivy images 1.2", status="success"),
             }
         ),
     )
@@ -1632,15 +1332,15 @@ async def test_update_transversal_status_merges_without_known_types() -> None:
     result = await Audit().update_transversal_status(context, intermediate, transversal)
 
     types = result.repositories["owner/repo"].types
-    assert "Snyk check/fix 1.1" in types
-    assert "Snyk check/fix 1.2" in types
+    assert "Trivy images 1.1" in types
+    assert "Trivy images 1.2" in types
 
 
 @pytest.mark.asyncio
 async def test_process_fan_out_prunes_stale_sections_and_types() -> None:
     """The fan-out removes the legacy dashboard sections and prepares the transversal status pruning."""
     context = Mock()
-    context.module_event_data = _EventData(snyk=True, dpkg=False)
+    context.module_event_data = _EventData(dpkg=True)
     context.github_event_data = {}
     context.module_config = {"version-mapping": {}}
     context.issue_data = (
@@ -1678,17 +1378,20 @@ async def test_process_fan_out_prunes_stale_sections_and_types() -> None:
     assert "vulns-1.0" not in result.dashboard
     assert "=== 1.1" not in result.dashboard
     assert "foo@1.0" not in result.dashboard
-    assert "=== 1.2" in result.dashboard
+    # The legacy vulnerability sections are removed on every version, they were
+    # created by the removed Snyk audit
+    assert "=== 1.2" not in result.dashboard
+    assert "bar@2.0" not in result.dashboard
+    assert "<!-- snyk -->" not in result.dashboard
     assert result.intermediate_status is not None
     assert result.intermediate_status.known_types == [
         "Outdated version",
-        "Snyk check/fix 1.2",
         "Trivy filesystem check/fix 1.2",
         "Trivy filesystem check/fix master",
         "Cleanup",
     ]
     assert result.actions[0].data == _EventData(type="cleanup", known_versions=["1.2", "master"])
-    assert result.actions[1].data == _EventData(type="snyk", version="1.2")
+    assert result.actions[1].data == _EventData(type="dpkg", version="1.2")
 
 
 def _fan_out_context(
@@ -1739,7 +1442,6 @@ async def test_process_fan_out_filesystem_default_branch() -> None:
     assert result.intermediate_status is not None
     assert result.intermediate_status.known_types == [
         "Outdated version",
-        "Snyk check/fix 1.2",
         "Trivy filesystem check/fix 1.2",
         "Trivy filesystem check/fix master",
         "Cleanup",
@@ -1765,8 +1467,6 @@ async def test_process_fan_out_filesystem_default_branch_listed() -> None:
     assert result.intermediate_status is not None
     assert result.intermediate_status.known_types == [
         "Outdated version",
-        "Snyk check/fix 1.2",
-        "Snyk check/fix master",
         "Trivy filesystem check/fix 1.2",
         "Trivy filesystem check/fix master",
         "Cleanup",
@@ -2055,8 +1755,8 @@ def _dashboard_status() -> _TransversalStatus:
                         name="Snyk check/fix 1.2",
                         summary="3 vulnerabilities",
                         status="success",
-                        logs_url="https://example.com/logs/snyk",
-                        output_url="https://example.com/output/snyk",
+                        logs_url="https://example.com/logs/dpkg",
+                        output_url="https://example.com/output/dpkg",
                     ),
                     "Trivy filesystem check/fix 1.2": _TransversalStatusTool(
                         name="Trivy filesystem check/fix 1.2",
@@ -2133,8 +1833,8 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                     "summary_parts": [],
                     "vulnerabilities": None,
                     "status": "success",
-                    "logs_url": "https://example.com/logs/snyk",
-                    "output_url": "https://example.com/output/snyk",
+                    "logs_url": "https://example.com/logs/dpkg",
+                    "output_url": "https://example.com/output/dpkg",
                     "pull_request_url": None,
                 },
                 {
@@ -2207,7 +1907,7 @@ async def test_render_dashboard_repository() -> None:
     assert "vulnerabilities:" in html
     assert "fixable:" in html
     assert "<h3>1.2</h3>" in html
-    assert '<a href="https://example.com/logs/snyk">Logs</a>' in html
+    assert '<a href="https://example.com/logs/dpkg">Logs</a>' in html
     assert '<a href="https://example.com/output/trivy-filesystem">Output</a>' in html
     assert '<a href="https://example.com/pr/1">Pull request</a>' in html
     assert '<span class="text-danger">[Error]</span>' in html
@@ -2259,421 +1959,15 @@ def test_dashboard_vuln_section_versions() -> None:
     assert _dashboard_vuln_section_versions(issue_check) == {"1.1", "1.0"}
 
 
-_SNYK_ORG_UUID = "3e40ec98-5983-4b1d-828e-9be5e2f3f3bd"
-
-
-class _FakeSnykResponse:
-    """Fake aiohttp response for the Snyk REST API."""
-
-    def __init__(self, payload: Any = None, ok: bool = True, status: int = 200, text: str = "") -> None:
-        self.payload = payload
-        self.ok = ok
-        self.status = status
-        self.text_content = text
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *args: object) -> bool:
-        return False
-
-    async def read(self) -> bytes:
-        return json.dumps(self.payload).encode("utf-8")
-
-    async def text(self) -> str:
-        return self.text_content
-
-
-class _FakeSnykSession:
-    """Fake aiohttp session recording the requests sent to the Snyk REST API."""
-
-    def __init__(self, get_payloads: list[Any] | None = None, delete_ok: bool = True) -> None:
-        self.get_payloads = list(get_payloads or [])
-        self.delete_ok = delete_ok
-        self.requests: list[tuple[str, str, Any]] = []
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, *args: object) -> bool:
-        return False
-
-    def get(self, url: str, params: Any = None) -> _FakeSnykResponse:
-        self.requests.append(("GET", url, params))
-        return _FakeSnykResponse(self.get_payloads.pop(0) if self.get_payloads else {"data": []})
-
-    def delete(self, url: str, params: Any = None) -> _FakeSnykResponse:
-        self.requests.append(("DELETE", url, params))
-        return _FakeSnykResponse(None, ok=self.delete_ok, status=204 if self.delete_ok else 500)
-
-
-def _snyk_project(
-    project_id: str,
-    name: str,
-    target_reference: str,
-    origin: str = "cli",
-    target_file: str = "pyproject.toml",
-) -> dict[str, Any]:
-    return {
-        "id": project_id,
-        "attributes": {
-            "name": name,
-            "target_reference": target_reference,
-            "origin": origin,
-            "target_file": target_file,
-        },
-    }
-
-
-def test_snyk_api_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Snyk API cleanup requires the kill switch and a token."""
-    monkeypatch.setattr(settings.audit, "snyk_api_cleanup", True)
-    monkeypatch.setattr(settings.audit, "snyk_token", None)
-    assert audit_utils._snyk_api_config() is None
-
-    monkeypatch.setattr(settings.audit, "snyk_token", "test-token")
-    assert audit_utils._snyk_api_config() == ("test-token", "https://api.snyk.io")
-
-    monkeypatch.setattr(settings.audit, "snyk_api_cleanup", False)
-    assert audit_utils._snyk_api_config() is None
-
-
-@pytest.mark.asyncio
-async def test_snyk_api_get_all_pagination() -> None:
-    """The paginated collections are fully traversed following the next links."""
-    session = _FakeSnykSession(
-        get_payloads=[
-            {"data": [{"id": "1"}], "links": {"next": "/rest/orgs/org/projects?starting_after=1"}},
-            {"data": [{"id": "2"}], "links": {}},
-        ]
-    )
-
-    entries = await audit_utils._snyk_api_get_all(
-        session,
-        "https://api.snyk.io",
-        "/orgs/org/projects",
-        {"target_reference": "1.2"},
-    )
-
-    assert [entry["id"] for entry in entries] == ["1", "2"]
-    assert session.requests[0][1] == "https://api.snyk.io/rest/orgs/org/projects"
-    assert ("target_reference", "1.2") in session.requests[0][2]
-    assert ("version", audit_utils._SNYK_API_VERSION) in session.requests[0][2]
-    assert ("limit", "100") in session.requests[0][2]
-    assert session.requests[1][1] == "https://api.snyk.io/rest/orgs/org/projects?starting_after=1"
-    assert session.requests[1][2] is None
-
-
-@pytest.mark.asyncio
-async def test_snyk_api_get_all_error() -> None:
-    """An API error interrupts the pagination and raises `_SnykApiError`."""
-
-    class _ErrorSession(_FakeSnykSession):
-        def get(self, url: str, params: Any = None) -> _FakeSnykResponse:
-            self.requests.append(("GET", url, params))
-            return _FakeSnykResponse(None, ok=False, status=500, text="Internal Server Error")
-
-    session = _ErrorSession()
-    with pytest.raises(audit_utils._SnykApiError):
-        await audit_utils._snyk_api_get_all(session, "https://api.snyk.io", "/orgs", {})
-
-    assert len(session.requests) == 1
-
-
-def test_snyk_api_datetime() -> None:
-    """The API datetimes are formatted with the URL-safe `Z` UTC suffix (no `+00:00` offset)."""
-    moment = dt.datetime(2026, 10, 2, 8, 30, 15, 123456, tzinfo=dt.UTC)
-    assert audit_utils._snyk_api_datetime(moment) == "2026-10-02T08:30:15Z"
-
-    cet = dt.datetime(2026, 10, 2, 10, 30, 15, tzinfo=dt.timezone(dt.timedelta(hours=2)))
-    assert audit_utils._snyk_api_datetime(cet) == "2026-10-02T08:30:15Z"
-
-
-@pytest.mark.asyncio
-async def test_resolve_snyk_org_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The organization is used as-is when it is a UUID, resolved by slug otherwise."""
-    session = _FakeSnykSession(
-        get_payloads=[
-            {
-                "data": [
-                    {"id": "org-uuid-1", "attributes": {"slug": "my-org", "name": "My Org"}},
-                ],
-                "links": {},
-            }
-        ]
-    )
-
-    monkeypatch.setattr(settings.audit, "snyk_org", _SNYK_ORG_UUID)
-    assert await audit_utils._resolve_snyk_org_id(session, "https://api.snyk.io") == _SNYK_ORG_UUID
-    assert session.requests == []
-
-    monkeypatch.setattr(settings.audit, "snyk_org", "my-org")
-    assert await audit_utils._resolve_snyk_org_id(session, "https://api.snyk.io") == "org-uuid-1"
-
-    unknown_session = _FakeSnykSession(get_payloads=[{"data": [], "links": {}}])
-    monkeypatch.setattr(settings.audit, "snyk_org", "unknown-org")
-    assert await audit_utils._resolve_snyk_org_id(unknown_session, "https://api.snyk.io") is None
-
-    monkeypatch.setattr(settings.audit, "snyk_org", None)
-    assert await audit_utils._resolve_snyk_org_id(unknown_session, "https://api.snyk.io") is None
-
-
-@pytest.mark.asyncio
-async def test_resolve_snyk_target_ids() -> None:
-    """The targets of the repository are matched on their display name."""
-    session = _FakeSnykSession(
-        get_payloads=[
-            {
-                "data": [
-                    {"id": "target-1", "attributes": {"display_name": "owner/repo"}},
-                    {"id": "target-2", "attributes": {"display_name": "https://github.com/owner/repo.git"}},
-                    {"id": "target-3", "attributes": {"display_name": "owner/other"}},
-                    {"id": "target-4", "attributes": {}},
-                ],
-                "links": {},
-            }
-        ]
-    )
-
-    assert await audit_utils._resolve_snyk_target_ids(
-        session, "https://api.snyk.io", "org", "owner", "repo"
-    ) == ["target-1", "target-2"]
-
-
-@pytest.mark.asyncio
-async def test_snyk_cleanup_stale_projects(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only the CLI projects of the reference not refreshed by the monitor run are deleted."""
-    monkeypatch.setattr(settings.audit, "snyk_api_cleanup", True)
-    monkeypatch.setattr(settings.audit, "snyk_token", "test-token")
-    monkeypatch.setattr(settings.audit, "snyk_org", _SNYK_ORG_UUID)
-
-    session = _FakeSnykSession()
-    projects = [
-        _snyk_project("project-1", "owner/repo/old", "1.2", target_file="old-requirements.txt"),
-        _snyk_project("project-2", "owner/repo/imported", "1.2", origin="github"),
-    ]
-    result: list[module_utils.Message] = []
-
-    with (
-        patch.object(audit_utils, "_snyk_api_session", return_value=session),
-        patch.object(audit_utils, "_resolve_snyk_target_ids", new=AsyncMock(return_value=["target-1"])),
-        patch.object(audit_utils, "_snyk_list_projects", new=AsyncMock(return_value=projects)) as mock_list,
-    ):
-        success = await audit_utils.snyk_cleanup_stale_projects(
-            "owner",
-            "repo",
-            "1.2",
-            dt.datetime(2026, 9, 28, tzinfo=dt.UTC),
-            result,
-        )
-
-    assert success is True
-    assert mock_list.await_args is not None
-    assert mock_list.await_args.args[4] == [
-        ("target_reference", "1.2"),
-        ("cli_monitored_before", "2026-09-28T00:00:00Z"),
-    ]
-    delete_requests = [request for request in session.requests if request[0] == "DELETE"]
-    assert len(delete_requests) == 1
-    assert delete_requests[0][1] == f"https://api.snyk.io/rest/orgs/{_SNYK_ORG_UUID}/projects/project-1"
-    assert len(result) == 1
-    assert result[0].title == "Snyk projects cleanup"
-    assert "old-requirements.txt" in result[0].to_markdown()
-
-
-@pytest.mark.asyncio
-async def test_snyk_cleanup_removed_references(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The CLI projects of the references that are not supported anymore are deleted and reported."""
-    monkeypatch.setattr(settings.audit, "snyk_api_cleanup", True)
-    monkeypatch.setattr(settings.audit, "snyk_token", "test-token")
-    monkeypatch.setattr(settings.audit, "snyk_org", _SNYK_ORG_UUID)
-
-    session = _FakeSnykSession()
-    projects = [
-        _snyk_project("project-1", "owner/repo/a", "1.1"),
-        _snyk_project("project-2", "owner/repo/b", "1.1"),
-        _snyk_project("project-3", "owner/repo/c", "1.2"),
-        _snyk_project("project-4", "owner/repo/d", "master"),
-        _snyk_project("project-5", "owner/repo/e", "custom-ref", origin="github"),
-    ]
-
-    with (
-        patch.object(audit_utils, "_snyk_api_session", return_value=session),
-        patch.object(audit_utils, "_resolve_snyk_target_ids", new=AsyncMock(return_value=["target-1"])),
-        patch.object(audit_utils, "_snyk_list_projects", new=AsyncMock(return_value=projects)),
-    ):
-        removed, success = await audit_utils.snyk_cleanup_removed_references(
-            "owner", "repo", ["1.2", "master"]
-        )
-
-    assert removed == ["Snyk reference `1.1` (2 projects)"]
-    assert success is True
-    assert sorted(request[1] for request in session.requests if request[0] == "DELETE") == [
-        f"https://api.snyk.io/rest/orgs/{_SNYK_ORG_UUID}/projects/project-1",
-        f"https://api.snyk.io/rest/orgs/{_SNYK_ORG_UUID}/projects/project-2",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_snyk_cleanup_without_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without an API token the cleanups are no-ops and no session is created."""
-    monkeypatch.setattr(settings.audit, "snyk_api_cleanup", True)
-    monkeypatch.setattr(settings.audit, "snyk_token", None)
-
-    session_factory = MagicMock()
-    result: list[module_utils.Message] = []
-    with patch.object(audit_utils, "_snyk_api_session", session_factory):
-        stale_success = await audit_utils.snyk_cleanup_stale_projects(
-            "owner",
-            "repo",
-            "1.2",
-            dt.datetime(2026, 9, 28, tzinfo=dt.UTC),
-            result,
-        )
-        removed, removed_success = await audit_utils.snyk_cleanup_removed_references("owner", "repo", ["1.2"])
-        by_age_report, by_age_success = await audit_utils.snyk_cleanup_stale_projects_by_age("owner", "repo")
-
-    session_factory.assert_not_called()
-    assert stale_success is True
-    assert result == []
-    assert (removed, removed_success) == ([], True)
-    assert (by_age_report, by_age_success) == ([], True)
-
-
-@pytest.mark.asyncio
-async def test_snyk_delete_projects_failure() -> None:
-    """A deletion failure is logged and the project is not reported as deleted."""
-    session = _FakeSnykSession(delete_ok=False)
-
-    deleted, failures = await audit_utils._snyk_delete_projects(
-        session,
-        "https://api.snyk.io",
-        "org",
-        [_snyk_project("project-1", "owner/repo/a", "1.1")],
-    )
-
-    assert deleted == []
-    assert failures == 1
-
-
-@pytest.mark.asyncio
-async def test_snyk_monitor_returns_success() -> None:
-    """_snyk_monitor returns the success of the monitor command, used to gate the stale projects cleanup."""
-    with patch.object(
-        audit_utils.module_utils,
-        "run_timeout",
-        new=AsyncMock(return_value=("", False, None)),
-    ):
-        success = await audit_utils._snyk_monitor("1.2", {}, {}, [], {}, anyio.Path("."))
-
-    assert success is False
-
-
-@pytest.mark.asyncio
-async def test_snyk_cleanup_stale_projects_by_age(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The projects not re-monitored since too long are deleted, whatever the monitor run result."""
-    monkeypatch.setattr(settings.audit, "snyk_api_cleanup", True)
-    monkeypatch.setattr(settings.audit, "snyk_token", "test-token")
-    monkeypatch.setattr(settings.audit, "snyk_org", _SNYK_ORG_UUID)
-    monkeypatch.setattr(settings.audit, "snyk_api_stale_age", dt.timedelta(days=7))
-
-    session = _FakeSnykSession()
-    projects = [
-        _snyk_project("project-1", "tmpab12cd34", "3.31"),
-        _snyk_project("project-2", "tmpab12cd34/core", "3.31"),
-        _snyk_project("project-3", "owner/repo/imported", "3.31", origin="github"),
-    ]
-
-    with (
-        patch.object(audit_utils, "_snyk_api_session", return_value=session),
-        patch.object(audit_utils, "_resolve_snyk_target_ids", new=AsyncMock(return_value=["target-1"])),
-        patch.object(audit_utils, "_snyk_list_projects", new=AsyncMock(return_value=projects)) as mock_list,
-    ):
-        report, success = await audit_utils.snyk_cleanup_stale_projects_by_age("owner", "repo")
-
-    assert mock_list.await_args is not None
-    extra_params = dict(mock_list.await_args.args[4])
-    assert set(extra_params) == {"cli_monitored_before"}
-    monitored_before = dt.datetime.strptime(
-        extra_params["cli_monitored_before"], "%Y-%m-%dT%H:%M:%SZ"
-    ).replace(tzinfo=dt.UTC)
-    expected = dt.datetime.now(dt.UTC) - dt.timedelta(days=7)
-    assert abs(monitored_before - expected) < dt.timedelta(minutes=1)
-
-    assert sorted(request[1] for request in session.requests if request[0] == "DELETE") == [
-        f"https://api.snyk.io/rest/orgs/{_SNYK_ORG_UUID}/projects/project-1",
-        f"https://api.snyk.io/rest/orgs/{_SNYK_ORG_UUID}/projects/project-2",
-    ]
-    assert report == ["2 stale Snyk project(s) not monitored since 7 days"]
-    assert success is True
-
-
-@pytest.mark.asyncio
-async def test_snyk_cleanup_api_error_reported(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Snyk API error is reported to the caller instead of pretending everything is clean."""
-    monkeypatch.setattr(settings.audit, "snyk_api_cleanup", True)
-    monkeypatch.setattr(settings.audit, "snyk_token", "test-token")
-    monkeypatch.setattr(settings.audit, "snyk_org", _SNYK_ORG_UUID)
-
-    class _ErrorSession(_FakeSnykSession):
-        def get(self, url: str, params: Any = None) -> _FakeSnykResponse:
-            self.requests.append(("GET", url, params))
-            return _FakeSnykResponse(None, ok=False, status=400, text="Bad request")
-
-    session = _ErrorSession()
-    result: list[module_utils.Message] = []
-    with patch.object(audit_utils, "_snyk_api_session", return_value=session):
-        removed, removed_success = await audit_utils.snyk_cleanup_removed_references("owner", "repo", ["1.2"])
-        by_age_report, by_age_success = await audit_utils.snyk_cleanup_stale_projects_by_age("owner", "repo")
-        stale_success = await audit_utils.snyk_cleanup_stale_projects(
-            "owner",
-            "repo",
-            "1.2",
-            dt.datetime(2026, 10, 2, tzinfo=dt.UTC),
-            result,
-        )
-
-    assert (removed, removed_success) == ([], False)
-    assert (by_age_report, by_age_success) == ([], False)
-    assert stale_success is False
-    assert len(result) == 1
-    assert result[0].title == "Snyk projects cleanup"
-    assert "cleanup failed" in result[0].to_markdown()
-
-
-@pytest.mark.asyncio
-async def test_resolve_snyk_org_id_single_org_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without a configured organization, the single accessible organization is used."""
-    monkeypatch.setattr(settings.audit, "snyk_org", None)
-
-    with patch.object(
-        audit_utils,
-        "_snyk_api_get_all",
-        new=AsyncMock(return_value=[{"id": "org-uuid-1", "attributes": {"slug": "my-org"}}]),
-    ):
-        assert await audit_utils._resolve_snyk_org_id(MagicMock(), "https://api.snyk.io") == "org-uuid-1"
-
-    with patch.object(
-        audit_utils,
-        "_snyk_api_get_all",
-        new=AsyncMock(
-            return_value=[
-                {"id": "org-uuid-1", "attributes": {"slug": "org-1"}},
-                {"id": "org-uuid-2", "attributes": {"slug": "org-2"}},
-            ]
-        ),
-    ):
-        assert await audit_utils._resolve_snyk_org_id(MagicMock(), "https://api.snyk.io") is None
-
-
 def _vulnerability(
     file_name: str = "pyproject.toml",
     package_name: str = "oauthlib",
     package_version: str = "3.2.2",
     severity: str = "high",
-    snyk_id: str = "SNYK-PYTHON-OAUTHLIB-123456",
+    vulnerability_id: str = "SNYK-PYTHON-OAUTHLIB-123456",
     cve_ids: list[str] | None = None,
     fixed_in: list[str] | None = None,
+    id_url: str = "",
 ) -> VulnerabilityData:
     """Build a vulnerability for the tests."""
     return VulnerabilityData(
@@ -2682,63 +1976,15 @@ def _vulnerability(
         package_version=package_version,
         package_manager="pip",
         severity=severity,
-        snyk_id=snyk_id,
+        vulnerability_id=vulnerability_id,
         cve_ids=["CVE-2026-12345"] if cve_ids is None else cve_ids,
         cwe_ids=["CWE-79"],
-        title=f"[{severity.upper()}] {package_name}@{package_version}: {snyk_id}",
+        title=f"[{severity.upper()}] {package_name}@{package_version}: {vulnerability_id}",
         fixed_in=["4.0.0"] if fixed_in is None else fixed_in,
         is_upgradable=True,
         is_patchable=False,
+        id_url=id_url,
     )
-
-
-def test_fixed_vulnerabilities_diff() -> None:
-    """Only the vulnerabilities that disappeared between the two scans are reported as fixed."""
-    fixed_vuln = _vulnerability()
-    remaining_vuln = _vulnerability(
-        package_name="django",
-        package_version="3.2.0",
-        severity="medium",
-        snyk_id="SNYK-PYTHON-DJANGO-654321",
-        cve_ids=["CVE-2026-54321"],
-    )
-    before = {"pyproject.toml": [fixed_vuln, remaining_vuln]}
-    after = {"pyproject.toml": [remaining_vuln]}
-
-    fixed = audit_utils.fixed_vulnerabilities(before, after)
-
-    assert list(fixed) == ["pyproject.toml"]
-    assert fixed["pyproject.toml"] == [fixed_vuln]
-
-
-def test_fixed_vulnerabilities_empty_when_nothing_changed() -> None:
-    """Without any change between the two scans nothing is reported as fixed."""
-    vulnerabilities = {"pyproject.toml": [_vulnerability()]}
-
-    assert audit_utils.fixed_vulnerabilities(vulnerabilities, vulnerabilities) == {}
-    assert audit_utils.fixed_vulnerabilities({}, vulnerabilities) == {}
-
-
-def test_fixed_vulnerabilities_upgraded_version_is_fixed() -> None:
-    """A vulnerability still present on an upgraded version is not the fixed one."""
-    before = {"requirements.txt": [_vulnerability(package_version="3.2.2")]}
-    after = {"requirements.txt": [_vulnerability(package_version="4.0.0")]}
-
-    fixed = audit_utils.fixed_vulnerabilities(before, after)
-
-    assert [vuln.package_version for vuln in fixed["requirements.txt"]] == ["3.2.2"]
-
-
-def test_fixed_vulnerabilities_sorted_by_severity() -> None:
-    """The fixed vulnerabilities are sorted by descending severity, then by package name."""
-    low = _vulnerability(package_name="aaa", severity="low", snyk_id="SNYK-1")
-    critical = _vulnerability(package_name="zzz", severity="critical", snyk_id="SNYK-2")
-    high = _vulnerability(package_name="mmm", severity="high", snyk_id="SNYK-3")
-
-    fixed = audit_utils.fixed_vulnerabilities({"b.txt": [low], "a.txt": [high, critical]}, {})
-
-    assert list(fixed) == ["a.txt", "b.txt"]
-    assert [vuln.severity for vuln in fixed["a.txt"]] == ["critical", "high"]
 
 
 def test_fixed_vulnerabilities_markdown() -> None:
@@ -2757,13 +2003,37 @@ def test_fixed_vulnerabilities_markdown() -> None:
         "- **[HIGH]** `oauthlib` `3.2.2` in `pyproject.toml` — "
         "[CVE-2026-12345](https://nvd.nist.gov/vuln/detail/CVE-2026-12345), "
         "[CVE-2026-67890](https://nvd.nist.gov/vuln/detail/CVE-2026-67890), "
-        "[SNYK-PYTHON-OAUTHLIB-123456](https://security.snyk.io/vuln/SNYK-PYTHON-OAUTHLIB-123456)"
+        "`SNYK-PYTHON-OAUTHLIB-123456`"
+        " — fixed in `4.0.0`"
+    )
+
+
+def test_fixed_vulnerabilities_markdown_with_url() -> None:
+    """The main identifier is linked to the reference page when the scan provides one."""
+    markdown = _fixed_vulnerabilities_markdown(
+        {
+            "pyproject.toml": [
+                _vulnerability(
+                    vulnerability_id="CVE-2026-12345",
+                    cve_ids=["CVE-2026-12345"],
+                    id_url="https://nvd.nist.gov/vuln/detail/CVE-2026-12345",
+                ),
+            ],
+        },
+    )
+
+    assert markdown == (
+        "## Fixed vulnerabilities\n"
+        "\n"
+        "- **[HIGH]** `oauthlib` `3.2.2` in `pyproject.toml` — "
+        "[CVE-2026-12345](https://nvd.nist.gov/vuln/detail/CVE-2026-12345), "
+        "[CVE-2026-12345](https://nvd.nist.gov/vuln/detail/CVE-2026-12345)"
         " — fixed in `4.0.0`"
     )
 
 
 def test_fixed_vulnerabilities_markdown_without_identifier() -> None:
-    """A vulnerability without CVE and without fixed version is rendered with the Snyk identifier only."""
+    """A vulnerability without CVE and without fixed version is rendered with the identifier only."""
     markdown = _fixed_vulnerabilities_markdown(
         {"package-lock.json": [_vulnerability(cve_ids=[], fixed_in=[])]},
     )
@@ -2772,7 +2042,7 @@ def test_fixed_vulnerabilities_markdown_without_identifier() -> None:
         "## Fixed vulnerabilities\n"
         "\n"
         "- **[HIGH]** `oauthlib` `3.2.2` in `package-lock.json` — "
-        "[SNYK-PYTHON-OAUTHLIB-123456](https://security.snyk.io/vuln/SNYK-PYTHON-OAUTHLIB-123456)"
+        "`SNYK-PYTHON-OAUTHLIB-123456`"
     )
 
 
@@ -2781,104 +2051,12 @@ def test_fixed_vulnerabilities_markdown_empty() -> None:
     assert _fixed_vulnerabilities_markdown({}) == ""
 
 
-def test_parse_requirements_pins() -> None:
-    """The pins added to the requirements files are extracted from the fix git diff."""
-    diff = "\n".join(  # noqa: FLY002
-        [
-            "diff --git a/ci/requirements.txt b/ci/requirements.txt",
-            "index 1e413d8abc..b5cdee1d0f 100644",
-            "--- a/ci/requirements.txt",
-            "+++ b/ci/requirements.txt",
-            "@@ -10,3 +10,4 @@",
-            "+filelock>=4.2.1 # not directly required, pinned by Snyk to avoid a vulnerability",
-            "diff --git a/admin/requirements.txt b/admin/requirements.txt",
-            "--- a/admin/requirements.txt",
-            "+++ b/admin/requirements.txt",
-            "@@ -18,3 +18,4 @@",
-            "+Pillow>=13.0.0 # not directly required, pinned by Snyk to avoid a vulnerability",
-            "+Setuptools==84.1.0",
-            "diff --git a/docker/requirements.txt b/docker/requirements.txt",
-            "--- a/docker/requirements.txt",
-            "+++ b/docker/requirements.txt",
-            "@@ -9,3 +9,3 @@",
-            "-dulwich>=0.21.6",
-            "+dulwich>=1.2.5",
-            "diff --git a/geoportal/package.json b/geoportal/package.json",
-            "--- a/geoportal/package.json",
-            "+++ b/geoportal/package.json",
-            "@@ -1,3 +1,3 @@",
-            '+  "lodash": "4.17.21",',
-            "diff --git a/old/requirements.txt b/old/requirements.txt",
-            "--- a/old/requirements.txt",
-            "+++ /dev/null",
-            "@@ -1,3 +0,0 @@",
-            "-mako==1.3.12",
-        ]
-    )
-
-    assert audit_utils.parse_requirements_pins(diff) == {
-        "ci/requirements.txt": {("filelock", "4.2.1")},
-        "admin/requirements.txt": {("pillow", "13.0.0"), ("setuptools", "84.1.0")},
-        "docker/requirements.txt": {("dulwich", "1.2.5")},
-    }
-
-
-def test_pin_fixed_vulnerabilities() -> None:
-    """The pins are matched to the vulnerabilities by file, package name and fixed version."""
-    matched = _vulnerability(
-        file_name="ci/requirements.txt",
-        package_name="Filelock",
-        package_version="3.32.7",
-        severity="medium",
-        snyk_id="SNYK-PYTHON-FILELOCK-1",
-        fixed_in=["4.0.9", "4.2.1"],
-    )
-    wrong_version = _vulnerability(
-        file_name="ci/requirements.txt",
-        package_name="virtualenv",
-        package_version="20.36.1",
-        snyk_id="SNYK-PYTHON-VIRTUALENV-1",
-        fixed_in=["21.7.11"],
-    )
-    other_file = _vulnerability(
-        file_name="doc/requirements.txt",
-        package_name="filelock",
-        package_version="3.32.7",
-        snyk_id="SNYK-PYTHON-FILELOCK-2",
-        fixed_in=["4.2.1"],
-    )
-    already_fixed = _vulnerability(
-        file_name="admin/requirements.txt",
-        package_name="setuptools",
-        package_version="79.0.1",
-        snyk_id="SNYK-PYTHON-SETUPTOOLS-1",
-        fixed_in=["84.1.0"],
-    )
-    before = {
-        "ci/requirements.txt": [matched, wrong_version],
-        "doc/requirements.txt": [other_file],
-        "admin/requirements.txt": [already_fixed],
-    }
-    pins = {
-        "ci/requirements.txt": {("filelock", "4.2.1"), ("virtualenv", "20.36.2")},
-        "doc/requirements.txt": {("dulwich", "1.2.5")},
-        "admin/requirements.txt": {("setuptools", "84.1.0")},
-    }
-
-    pinned = audit_utils.pin_fixed_vulnerabilities(
-        before,
-        pins,
-        {"admin/requirements.txt": [already_fixed]},
-    )
-
-    assert list(pinned) == ["ci/requirements.txt"]
-    assert pinned["ci/requirements.txt"] == [
-        audit_utils.PinnedVulnerability(vulnerability=matched, pinned_version="4.2.1"),
-    ]
-
-
 def test_pinned_vulnerabilities_markdown() -> None:
     """The pinned vulnerabilities are rendered in their own section of the pull request body."""
+    note = (
+        "The floor pins added to the requirements files force the fixed version when the image\n"
+        "installs the dependencies."
+    )
     markdown = _pinned_vulnerabilities_markdown(
         {
             "ci/requirements.txt": [
@@ -2888,7 +2066,7 @@ def test_pinned_vulnerabilities_markdown() -> None:
                         package_name="filelock",
                         package_version="3.32.7",
                         severity="medium",
-                        snyk_id="SNYK-PYTHON-FILELOCK-1",
+                        vulnerability_id="SNYK-PYTHON-FILELOCK-1",
                         cve_ids=[],
                         fixed_in=["4.2.1"],
                     ),
@@ -2896,23 +2074,23 @@ def test_pinned_vulnerabilities_markdown() -> None:
                 ),
             ],
         },
+        note=note,
     )
 
     assert markdown == (
         "## Fixes applied (pins added to requirements files)\n"
         "\n"
-        "The rescan still reports these vulnerabilities because Snyk builds the pip dependency tree\n"
-        "from the packages installed in the audit environment, which is not reinstalled after the fix.\n"
+        f"{note}\n"
         "\n"
         "- **[MEDIUM]** `filelock` `3.32.7` in `ci/requirements.txt` — "
-        "[SNYK-PYTHON-FILELOCK-1](https://security.snyk.io/vuln/SNYK-PYTHON-FILELOCK-1)"
+        "`SNYK-PYTHON-FILELOCK-1`"
         " — fixed in `4.2.1` — pinned to `4.2.1`"
     )
 
 
 def test_pinned_vulnerabilities_markdown_empty() -> None:
     """Nothing is added to the pull request body when no pin was applied."""
-    assert _pinned_vulnerabilities_markdown({}) == ""
+    assert _pinned_vulnerabilities_markdown({}, note="Unused note.") == ""
 
 
 def test_finalize_pull_request_body() -> None:
@@ -2928,7 +2106,7 @@ def test_finalize_pull_request_body() -> None:
 
 
 def test_vulnerability_status() -> None:
-    """The Snyk vulnerability is fully converted to the data stored in the output."""
+    """The vulnerability is fully converted to the data stored in the output."""
     status = _vulnerability_status(
         _vulnerability(),
         "Not compatible with the used Poetry version",
@@ -2941,7 +2119,7 @@ def test_vulnerability_status() -> None:
         "package_version": "3.2.2",
         "package_manager": "pip",
         "severity": "high",
-        "snyk_id": "SNYK-PYTHON-OAUTHLIB-123456",
+        "vulnerability_id": "SNYK-PYTHON-OAUTHLIB-123456",
         "cve_ids": ["CVE-2026-12345"],
         "cwe_ids": ["CWE-79"],
         "fixed_in": ["4.0.0"],
@@ -2954,172 +2132,14 @@ def test_vulnerability_status() -> None:
 
 
 @pytest.mark.asyncio
-async def test_process_snyk_pull_request_body() -> None:
-    """The Snyk pull request body lists the fixed CVE and links the logs and the generated output."""
+async def test_process_dpkg_branch_ghci_configuration() -> None:
+    """The `audit` section of the stabilization branch `.github/ghci.yaml` is passed to the dpkg audit."""
     context = Mock()
-    context.module_event_data = _EventData(type="snyk", version="1.21")
+    context.module_event_data = _EventData(type="dpkg", version="1.21")
     context.module_config = {}
     context.github_project = Mock()
     context.github_project.owner = "camptocamp"
-    context.github_project.repository = "tilecloud-chain"
-    context.service_url = "https://example.com/"
-    context.job_id = 123
-
-    with tempfile.TemporaryDirectory() as tmpdirname:
-        clone_path = Path(tmpdirname) / "repo"
-        clone_path.mkdir()
-        mock_cm = _make_worktree_mock(clone_path)
-        with (
-            patch(
-                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
-                return_value=mock_cm,
-            ),
-            patch("github_app_geo_project.module.audit._create_pull_request_if_changes") as mock_create_pr,
-            patch.object(
-                audit_utils,
-                "snyk",
-                new=AsyncMock(
-                    return_value=(
-                        [],
-                        ["1 high vulnerabilities can be fixed"],
-                        True,
-                        {},
-                        {"pyproject.toml": [_vulnerability()]},
-                        {
-                            "ci/requirements.txt": [
-                                audit_utils.PinnedVulnerability(
-                                    vulnerability=_vulnerability(
-                                        file_name="ci/requirements.txt",
-                                        package_name="filelock",
-                                        package_version="3.32.7",
-                                        severity="medium",
-                                        snyk_id="SNYK-PYTHON-FILELOCK-1",
-                                        fixed_in=["4.2.1"],
-                                    ),
-                                    pinned_version="4.2.1",
-                                ),
-                            ],
-                        },
-                    ),
-                ),
-            ),
-            patch.object(audit_utils, "snyk_test_ignored", new=AsyncMock(return_value={})),
-            patch.object(audit_utils, "find_snyk_files", new=AsyncMock(return_value=[])),
-            patch(
-                "github_app_geo_project.module.audit.module_utils.add_output",
-                new=AsyncMock(),
-            ) as mock_add_output,
-        ):
-            mock_create_pr.return_value = (True, [], None)
-
-            short_message, success = await _process_snyk_dpkg(
-                context,
-                module_utils.DashboardIssue("- [ ] <!-- snyk --> Check security vulnerabilities with Snyk\n"),
-                _IntermediateStatus(status=_TransversalStatusRepo()),
-            )
-
-    assert success is True
-    assert short_message == ["1 high vulnerabilities can be fixed"]
-
-    # The output is created even when every vulnerability was fixed
-    mock_add_output.assert_awaited_once()
-    assert mock_add_output.await_args is not None
-    assert mock_add_output.await_args.args[2] == "snyk-1.21"
-
-    assert mock_create_pr.await_args is not None
-    body_md = mock_create_pr.await_args.args[3]
-    assert "## Fixed vulnerabilities" in body_md
-    assert "[CVE-2026-12345](https://nvd.nist.gov/vuln/detail/CVE-2026-12345)" in body_md
-    assert "## Fixes applied (pins added to requirements files)" in body_md
-    assert "`filelock` `3.32.7` in `ci/requirements.txt`" in body_md
-    assert "pinned to `4.2.1`" in body_md
-    # The raw fix output is no longer embedded in the body, it is available in the job logs
-    assert "<summary>" not in body_md
-    assert "1 items were successfully fixed" not in body_md
-    assert "The details of the applied and skipped fixes are available in the job logs." in body_md
-    assert body_md.endswith(
-        "[Logs](https://example.com/logs/123) | "
-        "[Output](https://example.com/output/camptocamp/tilecloud-chain/snyk-1.21)",
-    )
-
-
-@pytest.mark.asyncio
-async def test_process_snyk_pull_request_transversal_status() -> None:
-    """The transversal status stores the pull request URL and the summary stays plain text."""
-    context = Mock()
-    context.module_event_data = _EventData(type="snyk", version="1.21")
-    context.module_config = {}
-    context.github_project = Mock()
-    context.github_project.owner = "camptocamp"
-    context.github_project.repository = "tilecloud-chain"
-    context.service_url = "https://example.com/"
-    context.job_id = 123
-
-    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
-    with tempfile.TemporaryDirectory() as tmpdirname:
-        clone_path = Path(tmpdirname) / "repo"
-        clone_path.mkdir()
-        mock_cm = _make_worktree_mock(clone_path)
-        with (
-            patch(
-                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
-                return_value=mock_cm,
-            ),
-            patch("github_app_geo_project.module.audit._create_pull_request_if_changes") as mock_create_pr,
-            patch.object(
-                audit_utils,
-                "snyk",
-                new=AsyncMock(
-                    return_value=(
-                        [],
-                        ["1 high vulnerabilities can be fixed"],
-                        True,
-                        {},
-                        {"pyproject.toml": [_vulnerability()]},
-                        {},
-                    ),
-                ),
-            ),
-            patch.object(audit_utils, "snyk_test_ignored", new=AsyncMock(return_value={})),
-            patch.object(audit_utils, "find_snyk_files", new=AsyncMock(return_value=[])),
-            patch(
-                "github_app_geo_project.module.audit.module_utils.add_output",
-                new=AsyncMock(),
-            ),
-        ):
-            mock_create_pr.return_value = (
-                True,
-                ["[Pull request](https://github.com/camptocamp/tilecloud-chain/pull/42)"],
-                "https://github.com/camptocamp/tilecloud-chain/pull/42",
-            )
-
-            short_message, success = await _process_snyk_dpkg(
-                context,
-                module_utils.DashboardIssue("- [ ] <!-- snyk --> Check security vulnerabilities with Snyk\n"),
-                intermediate_status,
-            )
-
-    assert success is True
-    # The markdown link is kept for the check run output summary
-    assert short_message == [
-        "1 high vulnerabilities can be fixed",
-        "[Pull request](https://github.com/camptocamp/tilecloud-chain/pull/42)",
-    ]
-
-    tool = intermediate_status.status.types["Snyk check/fix 1.21"]
-    assert tool.pull_request_url == "https://github.com/camptocamp/tilecloud-chain/pull/42"
-    assert tool.summary == "1 high vulnerabilities can be fixed"
-
-
-@pytest.mark.asyncio
-async def test_process_snyk_branch_ghci_configuration() -> None:
-    """The `audit` section of the stabilization branch `.github/ghci.yaml` is passed to the Snyk audit."""
-    context = Mock()
-    context.module_event_data = _EventData(type="snyk", version="1.21")
-    context.module_config = {}
-    context.github_project = Mock()
-    context.github_project.owner = "camptocamp"
-    context.github_project.repository = "tilecloud-chain"
+    context.github_project.repository = "geoadmin-vue"
     context.service_url = "https://example.com/"
     context.job_id = 123
 
@@ -3127,7 +2147,8 @@ async def test_process_snyk_branch_ghci_configuration() -> None:
     with tempfile.TemporaryDirectory() as tmpdirname:
         clone_path = Path(tmpdirname) / "repo"
         (clone_path / ".github").mkdir(parents=True)
-        (clone_path / ".github" / "ghci.yaml").write_text("audit:\n  snyk:\n    auto-fix: false\n")
+        (clone_path / ".github" / "ghci.yaml").write_text("audit:\n  dpkg:\n    sources: {}\n")
+        (clone_path / ".github" / "dpkg-versions.yaml").write_text("dpkg-versions: {}\n")
         mock_cm = _make_worktree_mock(clone_path)
         with (
             patch(
@@ -3139,30 +2160,218 @@ async def test_process_snyk_branch_ghci_configuration() -> None:
             ) as mock_create_pr,
             patch.object(
                 audit_utils,
-                "snyk",
-                new=AsyncMock(
-                    return_value=([], ["1 high vulnerabilities can be fixed"], True, {}, {}, {}),
-                ),
-            ) as mock_snyk,
-            patch.object(audit_utils, "snyk_test_ignored", new=AsyncMock(return_value={})),
-            patch.object(audit_utils, "find_snyk_files", new=AsyncMock(return_value=[])),
-            patch(
-                "github_app_geo_project.module.audit.module_utils.add_output",
+                "dpkg",
                 new=AsyncMock(),
-            ),
+            ) as mock_dpkg,
         ):
             mock_create_pr.return_value = (True, [], None)
 
-            _, success = await _process_snyk_dpkg(
+            messages, success = await _process_dpkg(
                 context,
-                module_utils.DashboardIssue("- [ ] <!-- snyk --> Check security vulnerabilities with Snyk\n"),
+                module_utils.DashboardIssue("- [ ] <!-- dpkg --> Update dpkg packages\n"),
                 intermediate_status,
             )
 
     assert success is True
-    assert mock_snyk.await_args is not None
-    # The Snyk local configuration of the branch is forwarded to the audit, `auto-fix` included
-    assert mock_snyk.await_args.args[6] == {"auto-fix": False}
+    assert messages == []
+    assert mock_dpkg.await_args is not None
+    # The dpkg local configuration of the branch is forwarded to the audit
+    assert mock_dpkg.await_args.args[1] == {"sources": {}}
+    entry = intermediate_status.status.types["Dpkg 1.21"]
+    assert entry.status == "success"
+    assert entry.output_url is None
+
+
+@pytest.mark.asyncio
+async def test_process_dpkg_without_versions_file() -> None:
+    """Without a dpkg versions file the branch is not updated but the pull request is still managed."""
+    context = Mock()
+    context.module_event_data = _EventData(type="dpkg", version="1.21")
+    context.module_config = {}
+    context.github_project = Mock()
+    context.github_project.owner = "camptocamp"
+    context.github_project.repository = "geoadmin-vue"
+    context.service_url = "https://example.com/"
+    context.job_id = 123
+
+    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        clone_path = Path(tmpdirname) / "repo"
+        mock_cm = _make_worktree_mock(clone_path)
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch(
+                "github_app_geo_project.module.audit._create_pull_request_if_changes",
+            ) as mock_create_pr,
+            patch.object(audit_utils, "dpkg", new=AsyncMock()) as mock_dpkg,
+        ):
+            mock_create_pr.return_value = (True, [], None)
+
+            _, success = await _process_dpkg(
+                context,
+                module_utils.DashboardIssue("- [ ] <!-- dpkg --> Update dpkg packages\n"),
+                intermediate_status,
+            )
+
+    assert success is True
+    mock_dpkg.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_removed_snyk_job_types_are_skipped() -> None:
+    """The Snyk job types still in the queue are completed with a note instead of running."""
+    for job_type in ("snyk", "snyk-code-pull-request"):
+        context = Mock()
+        context.module_event_data = _EventData(type=job_type, version="1.2")
+        context.github_event_data = {}
+        context.issue_data = ""
+        result = await Audit().process(context)
+        assert result.success is True
+        assert result.check_output is not None
+        assert result.check_output["summary"] == f"The {job_type} audit has been removed."
+
+
+@pytest.mark.asyncio
+async def test_process_config_migration_without_file() -> None:
+    """Repositories without a `.github/ghci.yaml` file get no configuration migration."""
+    context = Mock()
+    context.github_project = MagicMock()
+    context.github_project.default_branch = AsyncMock(return_value="master")
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        clone_path = Path(tmpdirname) / "repo"
+        clone_path.mkdir()
+        mock_cm = _make_worktree_mock(clone_path)
+        with patch(
+            "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+            return_value=mock_cm,
+        ):
+            messages, success = await _process_config_migration(context)
+
+    assert messages == []
+    assert success is True
+
+
+@pytest.mark.asyncio
+async def test_process_config_migration_without_removed_keys() -> None:
+    """A configuration without the removed keys is left untouched."""
+    context = Mock()
+    context.github_project = MagicMock()
+    context.github_project.default_branch = AsyncMock(return_value="master")
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        clone_path = Path(tmpdirname) / "repo"
+        (clone_path / ".github").mkdir(parents=True)
+        (clone_path / ".github" / "ghci.yaml").write_text(
+            "audit:\n  trivy:\n    image:\n      enabled: true\n"
+        )
+        mock_cm = _make_worktree_mock(clone_path)
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch(
+                "github_app_geo_project.module.audit._create_pull_request_if_changes",
+            ) as mock_create_pr,
+        ):
+            messages, success = await _process_config_migration(context)
+
+    assert success is True
+    assert messages == []
+    mock_create_pr.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_config_migration_removes_the_snyk_keys() -> None:
+    """The removed audit keys are deleted from `.github/ghci.yaml` and a pull request is opened."""
+    context = Mock()
+    context.service_url = "https://example.com/"
+    context.job_id = 123
+    context.github_project = MagicMock()
+    context.github_project.default_branch = AsyncMock(return_value="master")
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        clone_path = Path(tmpdirname) / "repo"
+        (clone_path / ".github").mkdir(parents=True)
+        ghci_file = clone_path / ".github" / "ghci.yaml"
+        ghci_file.write_text(
+            "audit:\n"
+            "  snyk:\n"
+            "    auto-fix: true\n"
+            "  snyk-code:\n"
+            "    enabled: false\n"
+            "  trivy:\n"
+            "    image:\n"
+            "      enabled: true\n",
+        )
+        mock_cm = _make_worktree_mock(clone_path)
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch(
+                "github_app_geo_project.module.audit._create_pull_request_if_changes",
+            ) as mock_create_pr,
+        ):
+            mock_create_pr.return_value = (True, ["[Pull request](https://github.com/o/r/pull/1)"], None)
+            messages, success = await _process_config_migration(context)
+
+            assert success is True
+            assert messages == ["[Pull request](https://github.com/o/r/pull/1)"]
+            assert mock_create_pr.await_args is not None
+            args = mock_create_pr.await_args.args
+            assert args[0] == "master"
+            assert args[1] == "ghci/audit/config-migration"
+            assert args[2] == "Remove the Snyk audit configuration"
+
+            config = yaml.load(ghci_file.read_text(), Loader=yaml.SafeLoader)
+            assert list(config["audit"]) == ["trivy"]
+
+
+@pytest.mark.asyncio
+async def test_process_config_migration_removes_the_empty_audit_section() -> None:
+    """The `audit` section is removed when it becomes empty."""
+    context = Mock()
+    context.service_url = "https://example.com/"
+    context.job_id = 123
+    context.github_project = MagicMock()
+    context.github_project.default_branch = AsyncMock(return_value="master")
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        clone_path = Path(tmpdirname) / "repo"
+        (clone_path / ".github").mkdir(parents=True)
+        ghci_file = clone_path / ".github" / "ghci.yaml"
+        ghci_file.write_text("audit:\n  snyk:\n    auto-fix: true\n")
+        mock_cm = _make_worktree_mock(clone_path)
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch(
+                "github_app_geo_project.module.audit._create_pull_request_if_changes",
+                new=AsyncMock(return_value=(True, [], None)),
+            ),
+        ):
+            _, success = await _process_config_migration(context)
+
+            assert success is True
+            assert "audit" not in (yaml.load(ghci_file.read_text(), Loader=yaml.SafeLoader) or {})
+
+
+def test_get_actions_daily_creates_config_migration() -> None:
+    """The `daily` event schedules the configuration migration job."""
+    context = Mock()
+    context.module_event_name = "dashboard"
+    context.github_event_data = {"type": "event", "name": "daily"}
+    actions = Audit().get_actions(context)
+
+    types = [action.data.type for action in actions]
+    assert "config-migration" in types
+    assert "snyk" not in types
+    migration = next(action for action in actions if action.data.type == "config-migration")
+    assert migration.title == "config-migration"
 
 
 @pytest.mark.asyncio
@@ -3367,7 +2576,7 @@ async def test_dashboard_renders_error_status() -> None:
 
 
 async def _render_audit_output(**vulnerabilities: dict[str, list[_VulnerabilityStatus]]) -> str:
-    """Render the Snyk summary report output page."""
+    """Render the dependencies summary report output page."""
     renderer_data = _OutputRendererData(
         branch="1.21",
         vulnerabilities=vulnerabilities.get("vulnerabilities", {}),
@@ -3432,90 +2641,6 @@ async def test_find_compatible_java_path(tmp_path: Path) -> None:
     )
 
 
-def _make_gradle_proc_mock(version_output: str) -> MagicMock:
-    mock_proc = MagicMock()
-    mock_proc.communicate = AsyncMock(return_value=(version_output.encode(), b""))
-    mock_proc.returncode = 0
-    return mock_proc
-
-
-@pytest.mark.asyncio
-async def test_select_java_version_fallback(tmp_path: Path) -> None:
-    """Without a java-path-for-gradle mapping, a compatible installed Java is selected."""
-    (tmp_path / "gradlew").write_text("")
-    env = {"PATH": "/usr/bin"}
-
-    with (
-        patch(
-            "asyncio.create_subprocess_exec",
-            new=AsyncMock(return_value=_make_gradle_proc_mock("Gradle 8.10.2\n")),
-        ),
-        patch.object(
-            audit_utils,
-            "find_compatible_java_path",
-            new=AsyncMock(return_value="/opt/java/21/bin"),
-        ) as mock_find,
-        patch.object(
-            audit_utils.module_utils,
-            "run_timeout",
-            new=AsyncMock(return_value=("", True, None)),
-        ) as mock_run_timeout,
-    ):
-        await audit_utils._select_java_version({}, {}, env, anyio.Path(str(tmp_path)))
-
-    mock_find.assert_awaited_once_with("8.10.2")
-    mock_run_timeout.assert_not_awaited()
-    assert env["PATH"] == "/opt/java/21/bin:/usr/bin"
-
-
-@pytest.mark.asyncio
-async def test_select_java_version_fallback_not_found(tmp_path: Path) -> None:
-    """Without a mapping and without a compatible Java, the environment is left untouched."""
-    (tmp_path / "gradlew").write_text("")
-    env = {"PATH": "/usr/bin"}
-
-    with (
-        patch(
-            "asyncio.create_subprocess_exec",
-            new=AsyncMock(return_value=_make_gradle_proc_mock("Gradle 8.10.2\n")),
-        ),
-        patch.object(audit_utils, "find_compatible_java_path", new=AsyncMock(return_value=None)),
-        patch.object(
-            audit_utils.module_utils,
-            "run_timeout",
-            new=AsyncMock(return_value=("", True, None)),
-        ) as mock_run_timeout,
-    ):
-        await audit_utils._select_java_version({}, {}, env, anyio.Path(str(tmp_path)))
-
-    mock_run_timeout.assert_awaited_once()
-    assert env["PATH"] == "/usr/bin"
-
-
-@pytest.mark.asyncio
-async def test_select_java_version_explicit_mapping(tmp_path: Path) -> None:
-    """The explicit java-path-for-gradle mapping takes precedence."""
-    (tmp_path / "gradlew").write_text("")
-    env = {"PATH": "/usr/bin"}
-
-    with (
-        patch(
-            "asyncio.create_subprocess_exec",
-            new=AsyncMock(return_value=_make_gradle_proc_mock("Gradle 8.10.2\n")),
-        ),
-        patch.object(audit_utils, "find_compatible_java_path", new=AsyncMock()) as mock_find,
-    ):
-        await audit_utils._select_java_version(
-            {"java-path-for-gradle": {"8.10": "/opt/java/configured/bin"}},
-            {},
-            env,
-            anyio.Path(str(tmp_path)),
-        )
-
-    mock_find.assert_not_awaited()
-    assert env["PATH"] == "/opt/java/configured/bin:/usr/bin"
-
-
 def test_is_python_incompatible() -> None:
     """A release requiring a newer Python than the branch is flagged incompatible."""
     assert audit_utils.is_python_incompatible(">=3.11", "3.10") is True
@@ -3528,92 +2653,6 @@ def test_is_python_incompatible() -> None:
     assert audit_utils.is_python_incompatible(">=3.11", "") is False
     # An unparsable specifier is treated as compatible.
     assert audit_utils.is_python_incompatible("not-a-spec", "3.10") is False
-
-
-def test_remove_pin_lines() -> None:
-    """Only the exact pinned requirement lines are removed, the others are preserved."""
-    content = (
-        "c2cciutils[checks]==1.5.16\n"
-        "Filelock>=4.2.1 # not directly required, pinned by Snyk to avoid a vulnerability\n"
-        "setuptools>=84.1.0 # not directly required, pinned by Snyk to avoid a vulnerability\n"
-        "filelock>=3.8.0\n"
-    )
-
-    new_content, changed = audit_utils.remove_pin_lines(content, {("filelock", "4.2.1")})
-
-    assert changed is True
-    assert "Filelock>=4.2.1" not in new_content
-    # The other filelock line (another version) and the unrelated pins are kept.
-    assert "filelock>=3.8.0\n" in new_content
-    assert "setuptools>=84.1.0" in new_content
-
-    unchanged, unchanged_flag = audit_utils.remove_pin_lines(content, {("virtualenv", "21.0.0")})
-    assert unchanged_flag is False
-    assert unchanged == content
-
-
-def test_remove_pin_lines_extras() -> None:
-    """A requirement with an extras section is matched by its normalized name and version."""
-    new_content, changed = audit_utils.remove_pin_lines(
-        "virtualenv[foo]>=4.2.1 # pinned\n",
-        {("virtualenv", "4.2.1")},
-    )
-
-    assert changed is True
-    assert new_content == ""
-
-
-@pytest.mark.asyncio
-async def test_drop_python_incompatible_pins(tmp_path: Path) -> None:
-    """Pins whose release needs a newer Python are removed, compatible pins are kept."""
-    (tmp_path / "ci").mkdir()
-    (tmp_path / "ci" / "requirements.txt").write_text(
-        "filelock>=4.2.1 # not directly required, pinned by Snyk to avoid a vulnerability\n"
-        "setuptools>=84.1.0 # not directly required, pinned by Snyk to avoid a vulnerability\n",
-    )
-    (tmp_path / "admin").mkdir()
-    (tmp_path / "admin" / "requirements.txt").write_text(
-        "pillow>=13.0.0 # not directly required, pinned by Snyk to avoid a vulnerability\n",
-    )
-    pins_by_file = {
-        "ci/requirements.txt": {("filelock", "4.2.1"), ("setuptools", "84.1.0")},
-        "admin/requirements.txt": {("pillow", "13.0.0")},
-    }
-    requires_python = {"filelock": ">=3.11", "pillow": ">=3.11", "setuptools": ">=3.10"}
-
-    async def fake_fetch(_session: object, name: str, _version: str) -> str | None:
-        return requires_python[name]
-
-    with patch.object(
-        audit_utils,
-        "_fetch_requires_python",
-        new=AsyncMock(side_effect=fake_fetch),
-    ):
-        dropped = await audit_utils.drop_python_incompatible_pins(
-            anyio.Path(str(tmp_path)),
-            pins_by_file,
-            "3.10",
-        )
-
-    assert sorted(dropped) == ["filelock>=4.2.1", "pillow>=13.0.0"]
-    ci_content = (tmp_path / "ci" / "requirements.txt").read_text()
-    assert "filelock>=4.2.1" not in ci_content
-    assert "setuptools>=84.1.0" in ci_content
-    assert (tmp_path / "admin" / "requirements.txt").read_text() == ""
-
-
-@pytest.mark.asyncio
-async def test_drop_python_incompatible_pins_without_python_version(tmp_path: Path) -> None:
-    """Without a branch Python version nothing is fetched nor dropped."""
-    with patch.object(audit_utils, "_fetch_requires_python", new=AsyncMock()) as mock_fetch:
-        dropped = await audit_utils.drop_python_incompatible_pins(
-            anyio.Path(str(tmp_path)),
-            {"ci/requirements.txt": {("filelock", "4.2.1")}},
-            "",
-        )
-
-    assert dropped == []
-    mock_fetch.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -3912,7 +2951,7 @@ def test_trivy_image_output_slug() -> None:
 async def test_process_fan_out_creates_trivy_action_when_apps_present() -> None:
     """The fan-out adds a `trivy` job for the default branch when an `apps/` directory exists."""
     context = Mock()
-    context.module_event_data = _EventData(snyk=False, dpkg=False)
+    context.module_event_data = _EventData(dpkg=False)
     context.github_event_data = {}
     context.module_config = {"version-mapping": {}}
     context.issue_data = ""
@@ -4807,7 +3846,7 @@ async def test_trivy_filesystem_flow(tmp_path: Path, caplog: pytest.LogCaptureFi
         )
     assert result.success
     mock_fix.assert_awaited_once()
-    assert [vuln.snyk_id for vulns in result.fixed_vulnerabilities.values() for vuln in vulns] == [
+    assert [vuln.vulnerability_id for vulns in result.fixed_vulnerabilities.values() for vuln in vulns] == [
         "CVE-2023-45803",
         "CVE-MED",
         "CVE-LOW",
@@ -5459,7 +4498,7 @@ async def test_process_trivy_filesystem_flow() -> None:
     # With the default dashboard threshold (critical), the remaining high vulnerability is
     # dropped from the output: vulnerabilities below the threshold are not stored anymore
     assert renderer_data.vulnerabilities == {}
-    assert renderer_data.ignored_vulnerabilities["requirements.txt"][0].snyk_id == "CVE-2099-9999"
+    assert renderer_data.ignored_vulnerabilities["requirements.txt"][0].vulnerability_id == "CVE-2099-9999"
     assert renderer_data.skipped_fixes == [
         "urllib3 1.22 -> 2.8.0 in `poetry.lock`: version solving failed",
         "pyyaml in `Pipfile.lock`: not auto-fixable, unsupported file type",
@@ -5732,7 +4771,7 @@ def test_published_per_version_summaries_empty() -> None:
 async def test_process_fan_out_creates_trivy_published_action_when_publish_present() -> None:
     """The fan-out adds a single `trivy-published` job when a publish configuration exists."""
     context = Mock()
-    context.module_event_data = _EventData(snyk=False, dpkg=False)
+    context.module_event_data = _EventData(dpkg=False)
     context.github_event_data = {}
     context.module_config = {"version-mapping": {}}
     context.issue_data = ""

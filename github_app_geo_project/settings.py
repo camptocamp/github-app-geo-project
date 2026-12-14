@@ -119,7 +119,6 @@ JsonDict = Annotated[dict[str, Any], BeforeValidator(_json_loads)]
 
 class _AuditTimeouts(BaseModel):
     subprocess: Annotated[Duration, Field(description="General subprocess timeout")] = dt.timedelta(minutes=1)
-    pip_freeze: Annotated[Duration, Field(description="pip freeze timeout")] = dt.timedelta(minutes=1)
     prek: Annotated[Duration, Field(description="prek timeout")] = dt.timedelta(minutes=20)
     git_diff: Annotated[Duration, Field(description="git diff timeout")] = dt.timedelta(minutes=1)
     gradle: Annotated[Duration, Field(description="Gradle timeout")] = dt.timedelta(minutes=1)
@@ -127,14 +126,6 @@ class _AuditTimeouts(BaseModel):
         Duration, Field(description="Gradle dependency resolution and --write-locks timeout")
     ] = dt.timedelta(minutes=15)
     git_lsfiles: Annotated[Duration, Field(description="git ls-files timeout")] = dt.timedelta(minutes=1)
-    python_install: Annotated[Duration, Field(description="Python install timeout")] = dt.timedelta(
-        minutes=10
-    )
-    snyk: Annotated[Duration, Field(description="Snyk timeout")] = dt.timedelta(minutes=5)
-    snyk_fix: Annotated[Duration, Field(description="Snyk fix timeout")] = dt.timedelta(minutes=10)
-    snyk_code: Annotated[Duration, Field(description="Snyk Code pull request scan timeout")] = dt.timedelta(
-        minutes=10
-    )
     poetry_version: Annotated[Duration, Field(description="Poetry version timeout")] = dt.timedelta(
         seconds=10
     )
@@ -146,9 +137,6 @@ class _AuditTimeouts(BaseModel):
     python_version: Annotated[Duration, Field(description="python --version timeout")] = dt.timedelta(
         seconds=5
     )
-    poetry_env_remove: Annotated[Duration, Field(description="poetry env remove timeout")] = dt.timedelta(
-        minutes=2
-    )
     git_reset_hard: Annotated[Duration, Field(description="git reset --hard timeout")] = dt.timedelta(
         minutes=1
     )
@@ -159,10 +147,7 @@ class _AuditTimeouts(BaseModel):
     trivy_pull_request: Annotated[
         Duration, Field(description="Trivy pull request secrets and misconfigurations scan timeout")
     ] = dt.timedelta(minutes=15)
-    snyk_files: Annotated[Duration, Field(description="git ls-files .snyk timeout")] = dt.timedelta(
-        seconds=30
-    )
-    snyk_api: Annotated[Duration, Field(description="Snyk REST API request timeout")] = dt.timedelta(
+    pypi_api: Annotated[Duration, Field(description="PyPI JSON API request timeout")] = dt.timedelta(
         minutes=2
     )
     trivy_fs: Annotated[Duration, Field(description="Trivy dependencies scan timeout")] = dt.timedelta(
@@ -466,37 +451,6 @@ class _CacheCleanSettings(BaseModel):
 
 class _AuditSettings(BaseModel):
     dpkg_cache_duration: Annotated[Duration, Field(description="DPKG cache duration")] = dt.timedelta(hours=3)
-    snyk_token: Annotated[
-        str | None,
-        Field(
-            description="Snyk REST API token, defaults to the SNYK_TOKEN environment variable used by the CLI"
-        ),
-    ] = os.environ.get("SNYK_TOKEN")
-    snyk_org: Annotated[
-        str | None,
-        Field(
-            description=(
-                "Snyk organization UUID or slug used by the REST API cleanup, "
-                "defaults to the SNYK_ORG environment variable used by the CLI"
-            )
-        ),
-    ] = os.environ.get("SNYK_ORG")
-    snyk_api_url: Annotated[str, Field(description="Snyk API base URL")] = "https://api.snyk.io"
-    snyk_api_cleanup: Annotated[
-        bool,
-        Field(
-            description="Clean the stale Snyk projects and the references of unsupported versions through the REST API"
-        ),
-    ] = True
-    snyk_api_stale_age: Annotated[
-        Duration,
-        Field(
-            description=(
-                "Age after which a Snyk project that was not re-monitored is considered stale "
-                "and deleted by the cleanup job"
-            )
-        ),
-    ] = dt.timedelta(days=7)
     timeouts: Annotated[_AuditTimeouts, Field(description="Audit timeouts")] = _AuditTimeouts()
 
 

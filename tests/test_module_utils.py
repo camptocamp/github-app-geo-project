@@ -407,7 +407,7 @@ async def test_close_pull_request_issues_close_matching_issue() -> None:
     github_project.aio_github.rest.git.async_delete_ref = AsyncMock()
 
     issue_to_close = MagicMock()
-    issue_to_close.title = "Pull request Audit Snyk check/fix 1.2 is open for 14 days"
+    issue_to_close.title = "Pull request Audit Trivy filesystem check/fix 1.2 is open for 14 days"
     issue_to_close.number = 101
     issue_other = MagicMock()
     issue_other.title = "Unrelated issue"
@@ -416,7 +416,9 @@ async def test_close_pull_request_issues_close_matching_issue() -> None:
     github_project.aio_github.paginate = MagicMock(return_value=_aiter([issue_to_close, issue_other]))
     github_project.aio_github.rest.issues.async_update = AsyncMock()
 
-    await utils.close_pull_request_issues("ghci/audit/snyk/1.2", "Audit Snyk check/fix 1.2", github_project)
+    await utils.close_pull_request_issues(
+        "ghci/audit/trivy-filesystem/1.2", "Audit Trivy filesystem check/fix 1.2", github_project
+    )
 
     github_project.aio_github.rest.issues.async_update.assert_awaited_once_with(
         owner="owner",
@@ -444,12 +446,14 @@ async def test_close_pull_request_issues_deletes_branch_without_open_pull_reques
     github_project.aio_github.rest.git.async_delete_ref = AsyncMock()
     github_project.aio_github.paginate = MagicMock(return_value=_aiter([]))
 
-    await utils.close_pull_request_issues("ghci/audit/snyk/1.2", "Audit Snyk check/fix 1.2", github_project)
+    await utils.close_pull_request_issues(
+        "ghci/audit/trivy-filesystem/1.2", "Audit Trivy filesystem check/fix 1.2", github_project
+    )
 
     github_project.aio_github.rest.git.async_delete_ref.assert_awaited_once_with(
         owner="owner",
         repo="repo",
-        ref="ghci/audit/snyk/1.2",
+        ref="ghci/audit/trivy-filesystem/1.2",
     )
 
 
@@ -468,7 +472,9 @@ async def test_close_pull_request_issues_tolerates_already_deleted_branch(status
     )
     github_project.aio_github.paginate = MagicMock(return_value=_aiter([]))
 
-    await utils.close_pull_request_issues("ghci/audit/snyk/1.2", "Audit Snyk check/fix 1.2", github_project)
+    await utils.close_pull_request_issues(
+        "ghci/audit/trivy-filesystem/1.2", "Audit Trivy filesystem check/fix 1.2", github_project
+    )
 
 
 @pytest.mark.asyncio
@@ -486,7 +492,7 @@ async def test_close_pull_request_issues_reraises_other_delete_errors() -> None:
 
     with pytest.raises(githubkit.exception.RequestFailed):
         await utils.close_pull_request_issues(
-            "ghci/audit/snyk/1.2", "Audit Snyk check/fix 1.2", github_project
+            "ghci/audit/trivy-filesystem/1.2", "Audit Trivy filesystem check/fix 1.2", github_project
         )
 
 
@@ -535,12 +541,14 @@ async def test_close_pull_request_related_issues_close_by_pull_request_title() -
     github_project.application.slug = "my-app"
 
     issue_to_close = MagicMock()
-    issue_to_close.title = "Pull request Audit Snyk check/fix prod-2-9-advance is open for 10 days"
+    issue_to_close.title = (
+        "Pull request Audit Trivy filesystem check/fix prod-2-9-advance is open for 10 days"
+    )
     issue_to_close.body = "No explicit pull request reference"
     issue_to_close.number = 606
 
     issue_other = MagicMock()
-    issue_other.title = "Pull request Audit Snyk check/fix prod-2-10 is open for 10 days"
+    issue_other.title = "Pull request Audit Trivy filesystem check/fix prod-2-10 is open for 10 days"
     issue_other.body = "No explicit pull request reference"
     issue_other.number = 707
 
@@ -550,7 +558,7 @@ async def test_close_pull_request_related_issues_close_by_pull_request_title() -
     await utils.close_pull_request_related_issues(
         github_project,
         42,
-        "Audit Snyk check/fix prod-2-9-advance",
+        "Audit Trivy filesystem check/fix prod-2-9-advance",
     )
 
     github_project.aio_github.rest.issues.async_update.assert_awaited_once_with(
@@ -1352,8 +1360,8 @@ async def test_add_output_refreshes_updated_at_when_data_unchanged() -> None:
         renderer_data = {"branch": "1.0", "vulnerabilities": {}}
         await utils.add_output(
             context,
-            "Snyk summary report 1.0",
-            "snyk-1.0",
+            "Trivy filesystem summary report 1.0",
+            "trivy-filesystem-1.0",
             "renderer",
             renderer_data=renderer_data,
         )
@@ -1366,15 +1374,15 @@ async def test_add_output_refreshes_updated_at_when_data_unchanged() -> None:
         # Same call again, with strictly identical content
         await utils.add_output(
             context,
-            "Snyk summary report 1.0",
-            "snyk-1.0",
+            "Trivy filesystem summary report 1.0",
+            "trivy-filesystem-1.0",
             "renderer",
             renderer_data=dict(renderer_data),
         )
 
         output = (await session.execute(sqlalchemy.select(models.Output))).scalar_one()
         assert output.updated_at > aged
-        assert output.title == "Snyk summary report 1.0"
+        assert output.title == "Trivy filesystem summary report 1.0"
         assert output.renderer_data == renderer_data
         assert output.job_id == 123
 

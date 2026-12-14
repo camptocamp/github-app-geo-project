@@ -42,9 +42,15 @@
   {% for vuln in vulns %}
   <li>
     <span class="audit-severity-{{ vuln.severity }}">[{{ vuln.severity | upper }}]</span>
-    {{ vuln.package_name }}@{{ vuln.package_version }}:
-    <a href="{{ vuln.id_url or 'https://security.snyk.io/vuln/' + vuln.snyk_id }}">{{ vuln.snyk_id }}</a>
-    {% if vuln.cwe_ids %}
+    {{ vuln.package_name }}@{{ vuln.package_version }}: {% if vuln.id_url %}
+    <!---->
+    <a href="{{ vuln.id_url }}">{{ vuln.vulnerability_id }}</a>
+    <!---->
+    {% else %}
+    <!---->
+    {{ vuln.vulnerability_id }}
+    <!---->
+    {% endif %} {% if vuln.cwe_ids %}
     <!---->
     {% for cwe in vuln.cwe_ids %}{{ cwe }}{% endfor %}
     <!---->
@@ -88,9 +94,15 @@
   {% for vuln in vulns %}
   <li>
     <span class="audit-severity-{{ vuln.severity }}">[{{ vuln.severity | upper }}]</span>
-    {{ vuln.package_name }}@{{ vuln.package_version }}:
-    <a href="{{ vuln.id_url or 'https://security.snyk.io/vuln/' + vuln.snyk_id }}">{{ vuln.snyk_id }}</a>
-    {% if vuln.fixed_in %}
+    {{ vuln.package_name }}@{{ vuln.package_version }}: {% if vuln.id_url %}
+    <!---->
+    <a href="{{ vuln.id_url }}">{{ vuln.vulnerability_id }}</a>
+    <!---->
+    {% else %}
+    <!---->
+    {{ vuln.vulnerability_id }}
+    <!---->
+    {% endif %} {% if vuln.fixed_in %}
     <span class="audit-fixed-in">[Fixed in: {{ vuln.fixed_in | join(', ') }}]</span>
     {% endif %}
     <!---->

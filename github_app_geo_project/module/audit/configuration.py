@@ -16,13 +16,8 @@ r""" Default value of the field path 'Trivy image configuration app-structure' "
 
 
 
-AUTOMATIC_FIX0_DEFAULT = True
+AUTOMATIC_FIX_DEFAULT = True
 r""" Default value of the field path 'Trivy filesystem configuration auto-fix' """
-
-
-
-AUTOMATIC_FIX_DEFAULT = False
-r""" Default value of the field path 'Snyk configuration auto-fix' """
 
 
 
@@ -49,12 +44,6 @@ AuditConfiguration = TypedDict('AuditConfiguration', {
     # | 
     # | default: True
     'enabled': bool,
-    # | Snyk configuration.
-    'snyk': "SnykConfiguration",
-    # | Snyk Code configuration.
-    # | 
-    # | Scan the pull request code with Snyk Code (SAST), reported as an action required check
-    'snyk-code': "SnykCodeConfiguration",
     # | Dpkg configuration.
     'dpkg': "DpkgConfiguration",
     # | Renovate configuration.
@@ -235,16 +224,6 @@ r""" Default value of the field path 'Renovate configuration enabled' """
 
 
 
-ENABLE_SNYK_CODE_PULL_REQUEST_SCAN_DEFAULT = True
-r""" Default value of the field path 'Snyk Code configuration enabled' """
-
-
-
-ENABLE_SNYK_DEFAULT = True
-r""" Default value of the field path 'Snyk configuration enabled' """
-
-
-
 ENABLE_TRIVY_DEFAULT = True
 r""" Default value of the field path 'Trivy image configuration enabled' """
 
@@ -270,13 +249,8 @@ r""" Default value of the field path 'Trivy image configuration excluded-apps' "
 
 
 
-EXCLUDED_FILES0_DEFAULT: list[Any] = []
-r""" Default value of the field path 'Trivy filesystem configuration excluded-files' """
-
-
-
 EXCLUDED_FILES_DEFAULT: list[Any] = []
-r""" Default value of the field path 'Snyk configuration excluded-files' """
+r""" Default value of the field path 'Trivy filesystem configuration excluded-files' """
 
 
 
@@ -285,38 +259,13 @@ r""" Default value of the field path 'Trivy filesystem configuration files-no-fi
 
 
 
-FILES_NOT_TO_INSTALL_DEFAULT: list[Any] = []
-r""" Default value of the field path 'Snyk configuration files-no-install' """
-
-
-
 IGNORE_UNFIXED_DEFAULT = False
 r""" Default value of the field path 'Trivy image configuration ignore-unfixed' """
 
 
 
-JAVA_PATH_BY_GRADLE_VERSION_DEFAULT: dict[str, Any] = {}
-r""" Default value of the field path 'Snyk configuration java-path-for-gradle' """
-
-
-
-PIPENV_SYNC_ARGUMENTS_DEFAULT: list[Any] = []
-r""" Default value of the field path 'Snyk configuration pipenv-sync-arguments' """
-
-
-
 PIP_DRY_RUN_ARGUMENTS_DEFAULT: list[Any] = []
 r""" Default value of the field path 'Trivy filesystem configuration pip-install-arguments' """
-
-
-
-PIP_INSTALL_ARGUMENTS_DEFAULT: list[Any] = []
-r""" Default value of the field path 'Snyk configuration pip-install-arguments' """
-
-
-
-POETRY_INSTALL_ARGUMENTS_DEFAULT: list[Any] = []
-r""" Default value of the field path 'Snyk configuration poetry-install-arguments' """
 
 
 
@@ -355,212 +304,6 @@ class RenovateConfiguration(TypedDict, total=False):
 SKIP_HOOKS_DEFAULT: list[Any] = []
 r""" Default value of the field path 'Pre-commit configuration skip-hooks' """
 
-
-
-SNYK_CODE_SEVERITY_THRESHOLD_DEFAULT = 'low'
-r""" Default value of the field path 'Snyk Code configuration severity-threshold' """
-
-
-
-SNYK_CODE_TEST_ARGUMENTS_DEFAULT: list[Any] = []
-r""" Default value of the field path 'Snyk Code configuration test-arguments' """
-
-
-
-SNYK_DASHBOARD_SEVERITY_THRESHOLD_DEFAULT = 'medium'
-r""" Default value of the field path 'Snyk configuration dashboard-severity-threshold' """
-
-
-
-SNYK_FIX_ARGUMENTS_DEFAULT = ['--all-projects']
-r""" Default value of the field path 'Snyk configuration fix-arguments' """
-
-
-
-SNYK_MONITOR_ARGUMENTS_DEFAULT = ['--all-projects']
-r""" Default value of the field path 'Snyk configuration monitor-arguments' """
-
-
-
-SNYK_TEST_ARGUMENTS_DEFAULT = ['--all-projects', '--severity-threshold=medium']
-r""" Default value of the field path 'Snyk configuration test-arguments' """
-
-
-
-# | Snyk Code configuration.
-# | 
-# | Scan the pull request code with Snyk Code (SAST), reported as an action required check
-SnykCodeConfiguration = TypedDict('SnykCodeConfiguration', {
-    # | Enable Snyk Code pull request scan.
-    # | 
-    # | Scan the pull requests with Snyk Code
-    # | 
-    # | default: True
-    'enabled': bool,
-    # | Snyk Code severity threshold.
-    # | 
-    # | Minimum severity level reported by the Snyk Code scan (low, medium, high), Snyk Code does not use the critical severity
-    # | 
-    # | default: low
-    'severity-threshold': "SnykCodeSeverityThreshold",
-    # | Snyk Code test arguments.
-    # | 
-    # | Arguments to pass to `snyk code test`
-    # | 
-    # | default:
-    # |   []
-    'test-arguments': list[str],
-}, total=False)
-
-
-SnykCodeSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high']
-r"""
-Snyk Code severity threshold.
-
-Minimum severity level reported by the Snyk Code scan (low, medium, high), Snyk Code does not use the critical severity
-
-default: low
-"""
-SNYKCODESEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
-r"""The values for the 'Snyk Code severity threshold' enum"""
-SNYKCODESEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
-r"""The values for the 'Snyk Code severity threshold' enum"""
-SNYKCODESEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
-r"""The values for the 'Snyk Code severity threshold' enum"""
-
-
-
-# | Snyk configuration.
-SnykConfiguration = TypedDict('SnykConfiguration', {
-    # | Enable Snyk.
-    # | 
-    # | Enable Snyk audit
-    # | 
-    # | default: True
-    'enabled': bool,
-    # | Automatic fix.
-    # | 
-    # | Apply the fixes and open a pull request with them, when false the vulnerabilities are only reported. Can be set per branch in the .github/ghci.yaml file of the stabilization branch. Disabled by default, the Python and npm dependency fixes are done by the Trivy dependencies audit
-    # | 
-    # | default: False
-    'auto-fix': bool,
-    # | Files not to install.
-    # | 
-    # | Dependency files that will not be installed
-    # | 
-    # | default:
-    # |   []
-    'files-no-install': list[str],
-    # | Excluded files.
-    # | 
-    # | List of regex patterns for file names to exclude from the Snyk output page
-    # | 
-    # | default:
-    # |   []
-    'excluded-files': list[str],
-    # | Snyk dashboard severity threshold.
-    # | 
-    # | Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)
-    # | 
-    # | default: medium
-    'dashboard-severity-threshold': "SnykDashboardSeverityThreshold",
-    # | Pip install arguments.
-    # | 
-    # | Arguments to pass to pip install
-    # | 
-    # | default:
-    # |   []
-    'pip-install-arguments': list[str],
-    # | Pipenv sync arguments.
-    # | 
-    # | Arguments to pass to pipenv sync
-    # | 
-    # | default:
-    # |   []
-    'pipenv-sync-arguments': list[str],
-    # | Poetry install arguments.
-    # | 
-    # | Arguments to pass to pip install
-    # | 
-    # | default:
-    # |   []
-    'poetry-install-arguments': list[str],
-    # | Java path by Gradle version.
-    # | 
-    # | Path to the directory that contains Java executable to use for the Gradle minor version
-    # | 
-    # | default:
-    # |   {}
-    'java-path-for-gradle': dict[str, str],
-    # | Snyk monitor arguments.
-    # | 
-    # | Arguments to pass to Snyk monitor
-    # | 
-    # | default:
-    # |   - --all-projects
-    'monitor-arguments': list[str],
-    # | Snyk test arguments.
-    # | 
-    # | Arguments to pass to Snyk test
-    # | 
-    # | default:
-    # |   - --all-projects
-    # |   - --severity-threshold=medium
-    'test-arguments': list[str],
-    # | Snyk fix arguments.
-    # | 
-    # | Arguments to pass to Snyk fix
-    # | 
-    # | default:
-    # |   - --all-projects
-    'fix-arguments': list[str],
-    # | Snyk monitor configuration.
-    'monitor': "SnykMonitorConfiguration",
-}, total=False)
-
-
-SnykDashboardSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high'] | Literal['critical']
-r"""
-Snyk dashboard severity threshold.
-
-Minimum severity level to display on the Snyk output page, the vulnerabilities below are not displayed (low, medium, high, critical)
-
-default: medium
-"""
-SNYKDASHBOARDSEVERITYTHRESHOLD_LOW: Literal['low'] = "low"
-r"""The values for the 'Snyk dashboard severity threshold' enum"""
-SNYKDASHBOARDSEVERITYTHRESHOLD_MEDIUM: Literal['medium'] = "medium"
-r"""The values for the 'Snyk dashboard severity threshold' enum"""
-SNYKDASHBOARDSEVERITYTHRESHOLD_HIGH: Literal['high'] = "high"
-r"""The values for the 'Snyk dashboard severity threshold' enum"""
-SNYKDASHBOARDSEVERITYTHRESHOLD_CRITICAL: Literal['critical'] = "critical"
-r"""The values for the 'Snyk dashboard severity threshold' enum"""
-
-
-
-# | Snyk monitor configuration.
-SnykMonitorConfiguration = TypedDict('SnykMonitorConfiguration', {
-    # | Snyk monitor environment.
-    # | 
-    # | Set the project environment project attribute. To clear the project environment set empty array.
-    # | For more information see Project attributes https://docs.snyk.io/getting-started/introduction-to-snyk-projects/view-project-information/project-attributes
-    'project-environment': list["_SnykMonitorEnvironmentItem"],
-    # | Snyk monitor lifecycle.
-    # | 
-    # | Set the project lifecycle project attribute. To clear the project lifecycle set empty array.
-    # | For more information see Project attributes https://docs.snyk.io/snyk-admin/snyk-projects/project-tags
-    'project-lifecycle': list["_SnykMonitorLifecycleItem"],
-    # | Snyk monitor business criticality.
-    # | 
-    # | Set the project business criticality project attribute. To clear the project business criticality set empty array.
-    # | For more information see Project attributes https://docs.snyk.io/snyk-admin/snyk-projects/project-tags
-    'project-business-criticality': list["_SnykMonitorBusinessCriticalityItem"],
-    # | Snyk monitor tags.
-    # | 
-    # | Set the project tags to one or more values.
-    # | To clear the project tags set empty dictionary.
-    'project-tags': dict[str, str],
-}, total=False)
 
 
 TRIVY_CONFIG_TARGETS_DEFAULT = ['Dockerfile*', 'Containerfile*']
@@ -852,48 +595,4 @@ class _DpkgSourcesAdditionalpropertiesItem(TypedDict, total=False):
 
     Components of the source
     """
-
-
-
-_SnykMonitorBusinessCriticalityItem = Literal['critical'] | Literal['high'] | Literal['medium'] | Literal['low']
-_SNYKMONITORBUSINESSCRITICALITYITEM_CRITICAL: Literal['critical'] = "critical"
-r"""The values for the '_SnykMonitorBusinessCriticalityItem' enum"""
-_SNYKMONITORBUSINESSCRITICALITYITEM_HIGH: Literal['high'] = "high"
-r"""The values for the '_SnykMonitorBusinessCriticalityItem' enum"""
-_SNYKMONITORBUSINESSCRITICALITYITEM_MEDIUM: Literal['medium'] = "medium"
-r"""The values for the '_SnykMonitorBusinessCriticalityItem' enum"""
-_SNYKMONITORBUSINESSCRITICALITYITEM_LOW: Literal['low'] = "low"
-r"""The values for the '_SnykMonitorBusinessCriticalityItem' enum"""
-
-
-
-_SnykMonitorEnvironmentItem = Literal['frontend'] | Literal['backend'] | Literal['internal'] | Literal['external'] | Literal['mobile'] | Literal['saas'] | Literal['onprem'] | Literal['hosted'] | Literal['distributed']
-_SNYKMONITORENVIRONMENTITEM_FRONTEND: Literal['frontend'] = "frontend"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-_SNYKMONITORENVIRONMENTITEM_BACKEND: Literal['backend'] = "backend"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-_SNYKMONITORENVIRONMENTITEM_INTERNAL: Literal['internal'] = "internal"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-_SNYKMONITORENVIRONMENTITEM_EXTERNAL: Literal['external'] = "external"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-_SNYKMONITORENVIRONMENTITEM_MOBILE: Literal['mobile'] = "mobile"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-_SNYKMONITORENVIRONMENTITEM_SAAS: Literal['saas'] = "saas"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-_SNYKMONITORENVIRONMENTITEM_ONPREM: Literal['onprem'] = "onprem"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-_SNYKMONITORENVIRONMENTITEM_HOSTED: Literal['hosted'] = "hosted"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-_SNYKMONITORENVIRONMENTITEM_DISTRIBUTED: Literal['distributed'] = "distributed"
-r"""The values for the '_SnykMonitorEnvironmentItem' enum"""
-
-
-
-_SnykMonitorLifecycleItem = Literal['production'] | Literal['development'] | Literal['sandbox']
-_SNYKMONITORLIFECYCLEITEM_PRODUCTION: Literal['production'] = "production"
-r"""The values for the '_SnykMonitorLifecycleItem' enum"""
-_SNYKMONITORLIFECYCLEITEM_DEVELOPMENT: Literal['development'] = "development"
-r"""The values for the '_SnykMonitorLifecycleItem' enum"""
-_SNYKMONITORLIFECYCLEITEM_SANDBOX: Literal['sandbox'] = "sandbox"
-r"""The values for the '_SnykMonitorLifecycleItem' enum"""
 
