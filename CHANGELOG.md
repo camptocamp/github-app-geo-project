@@ -8,6 +8,8 @@
 
 - **Audit**: A new `config-migration` job (spawned by the `daily` event) opens an auto-merged pull request removing the `audit.snyk` and `audit.snyk-code` keys from the `.github/ghci.yaml` file of the repositories that still configure them; the keys are ignored at runtime since the removal, so no repository breaks in the meantime.
 
+- **Audit**: The transitive dependency floor pins left by the old Snyk audit in the `requirements.txt` and `ci/requirements.txt` files of this repository (with the `not directly required, pinned by Snyk to avoid a vulnerability` comment) are removed.
+
 ## 2026-12-11
 
 ### Added
