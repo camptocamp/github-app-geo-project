@@ -283,16 +283,20 @@ on the default branch, when `audit.trivy.image.enabled` is set (default) and a
   private `ghcr.io` images requires the `GHCR_USERNAME`/`GHCR_TOKEN` classic PAT, the GitHub App
   installation token only gives access to the public images.
 
-Every `trivy-published (<branch>)` job creates or updates the
-`/output/<owner>/<repository>/trivy-published-<branch>` page, listing per scanned image its
+Every `trivy-published (<branch>)` job creates or updates one page per published version,
+`/output/<owner>/<repository>/trivy-published-<branch>--<version>`, listing per scanned image its
 repository, digest, the equivalent tags and the supported versions that publish it, and the reported
 vulnerabilities at or above `trivy.image.severity-threshold` (the ones below the threshold are counted
-and displayed but not stored). The transversal status gets a `Trivy published images <branch>` entry
+and displayed but not stored); an image published by several versions is displayed on each of their
+pages. The `/output/<owner>/<repository>/trivy-published-<branch>` aggregate page lists the versions
+with their counts and a link to each version page, and details the images reached only through
+floating tags. The transversal status gets a `Trivy published images <branch>` entry
 summarizing the scan (`N images (M tags), K critical`, and, when any, `T below the display threshold`),
 with an additional **per-version summary**: the number of distinct image digests, the vulnerability
-counts by severity and the scan errors of every version publishing images through a `{version}` tag
-pattern, and the same for the images reached only through floating tags. The dashboard renders this
-per-version data as one `published N images` line per version. The scan shares the
+counts by severity, the scan errors and the URL of the version page, for every version publishing
+images through a `{version}` tag pattern, and the same (without URL) for the images reached only
+through floating tags. The dashboard renders this per-version data as one `published N images` line
+per version. The scan shares the
 `trivy.image` configuration (and its `severity-threshold` / `ignore-unfixed` options) with the ArgoCD
 container images scan; there is no separate configuration block.
 
@@ -433,8 +437,11 @@ The repository links navigate to the dashboard filtered to a single repository w
 `?repository=<owner>/<repo>`. This filtered page shows the full details: every check entry of the
 repository (the global checks and, per branch, all the check types) with its summary — the Trivy
 filesystem ones colored per severity —, its `[Error]` marker and the `Logs`/`Output`/`Pull request`
-links. The detailed reports are also accessible from the
-`Output` page linked in the pull request bodies and from the project page
+links. The published container images are also split per version like on the overview: every version
+section gets its `published N images` line linking the `trivy-published-<branch>--<version>` detail
+page, and the scanned branch keeps the aggregate `Trivy published images <branch>` entry (with the
+logs and the aggregate output) and its `floating tags` line. The detailed reports are also accessible
+from the `Output` page linked in the pull request bodies and from the project page
 (`/project/<owner>/<repository>`, `Last outputs`).
 
 You can control which vulnerabilities appear on the output pages; the dashboard summary counts every reported severity:

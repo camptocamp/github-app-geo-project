@@ -114,6 +114,8 @@ class _PublishedVersionSummary(BaseModel):
     """Number of vulnerabilities by lowercase severity across the images of this version."""
     scan_errors: int = 0
     """Number of images of this version that could not be scanned or resolved."""
+    output_url: str | None = None
+    """URL of the `trivy-published-<branch>--<version>` detail page, empty on legacy entries."""
 
 
 class _TransversalStatusTool(BaseModel):
@@ -1350,6 +1352,25 @@ def _published_severity_parts(
     return parts
 
 
+def _published_version_output_slug(version: str) -> str:
+    """Build the detail output name suffix identifying a published version."""
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", version).strip("-.")
+    slug = slug[:80].strip("-.")
+    # The fallback is unreachable for a Git branch name, kept for pathological values.
+    return slug or hashlib.sha256(version.encode("utf-8")).hexdigest()[:8]
+
+
+class _PublishedVersionLink(TypedDict):
+    """One version line of the aggregate published images output page."""
+
+    name: str
+    output_name: str
+    """Name of the `trivy-published-<branch>--<version>` detail output page."""
+    image_count: int
+    summary_parts: list[_DashboardSummaryPart]
+    """The severity-colored vulnerability counts and scan errors of the version."""
+
+
 async def _process_trivy_published(
     context: module.ProcessContext[configuration.AuditConfiguration, _EventData],
     issue_check: module_utils.DashboardIssue,
@@ -1361,9 +1382,12 @@ async def _process_trivy_published(
     The images are read from the ``.github/publish.yaml`` configuration of the checked out
     branch for all the supported versions, resolved to their manifest digest through the
     registry API and scanned once per digest; the tags sharing a digest are reported together.
-    The result is stored as a ``trivy-published-<branch>`` output and a
+    The images of each version are stored on a ``trivy-published-<branch>--<version>`` detail
+    output page; the ``trivy-published-<branch>`` aggregate page lists the versions with their
+    counts and links, and the images reached only through floating tags. A
     ``Trivy published images <branch>`` entry is added to the transversal dashboard, with a
-    per-version summary used by the dashboard to display one published-images line per version.
+    per-version summary (and the detail page URL) used by the dashboard to display one
+    published-images line per version.
     """
     assert context.module_event_data.version is not None
     branch: str = context.module_event_data.version
@@ -1406,13 +1430,83 @@ async def _process_trivy_published(
     fatal = 0 < report.image_count <= report.scan_errors
     success = not fatal
 
+    per_version, shared = _published_per_version_summaries(report)
+    images_by_version: dict[str, list[audit_utils.TrivyPublishedImage]] = {}
+    for image in report.images:
+        for version in image.versions:
+            images_by_version.setdefault(version, []).append(image)
+
+    # One detail page per version publishing images; an image published by several versions is
+    # displayed on each of them, as in the per-version summaries of the transversal status.
+    detail_names: set[str] = set()
+    version_links: list[_PublishedVersionLink] = []
+    for version, version_summary in sorted(per_version.items()):
+        version_images = images_by_version.get(version, [])
+        version_scan_errors = sum(1 for image in version_images if image.scan_error)
+        detail_name = f"{output_name}--{_published_version_output_slug(version)}"
+        detail_names.add(detail_name)
+        await module_utils.add_output(
+            context,
+            f"Trivy published images report {branch} {version}",
+            detail_name,
+            "github_app_geo_project:module/audit/published-images.html",
+            status=models.OutputStatus.ERROR
+            if 0 < len(version_images) <= version_scan_errors
+            else models.OutputStatus.SUCCESS,
+            renderer_data=audit_utils.TrivyPublishedReport(
+                branch=branch,
+                version=version,
+                summary_output_name=output_name,
+                images=version_images,
+                image_count=len(version_images),
+                tag_count=sum(len(image.tags) for image in version_images),
+                critical_total=sum(image.critical_count for image in version_images),
+                below_threshold_total=sum(image.below_threshold_count for image in version_images),
+                scan_errors=version_scan_errors,
+            ),
+        )
+        version_summary.output_url = urllib.parse.urljoin(
+            context.service_url,
+            f"output/{context.github_project.owner}/{context.github_project.repository}/{detail_name}",
+        )
+        version_links.append(
+            _PublishedVersionLink(
+                name=version,
+                output_name=detail_name,
+                image_count=version_summary.image_count,
+                summary_parts=_published_severity_parts(
+                    version_summary.severity_counts,
+                    version_summary.scan_errors,
+                ),
+            )
+        )
+
+    # Remove the detail pages of the versions that are not scanned anymore
+    stale_result = await context.session.execute(
+        sqlalchemy.select(models.Output).where(
+            models.Output.owner == context.github_project.owner,
+            models.Output.repository == context.github_project.repository,
+            models.Output.name.like(f"{output_name}--%"),
+        )
+    )
+    for stale in stale_result.scalars():
+        if stale.name not in detail_names:
+            _LOGGER.debug("Deleting the stale Trivy published images detail output %s", stale.name)
+            await context.session.delete(stale)
+    await context.session.commit()
+
+    aggregate_data = report.model_dump()
+    # The version images are displayed on their detail pages; only the images reached through
+    # floating tags (attributed to no version) are listed on the aggregate page.
+    aggregate_data["images"] = [image.model_dump() for image in report.images if not image.versions]
+    aggregate_data["versions"] = version_links
     await module_utils.add_output(
         context,
         f"Trivy published images report {branch}",
         output_name,
         "github_app_geo_project:module/audit/published-images.html",
         status=models.OutputStatus.ERROR if fatal else models.OutputStatus.SUCCESS,
-        renderer_data=report,
+        renderer_data=aggregate_data,
     )
 
     summary = f"{report.image_count} images ({report.tag_count} tags), {report.critical_total} critical"
@@ -1438,7 +1532,6 @@ async def _process_trivy_published(
         )
 
     issue_check.set_title(key, f"{key}: {summary} ([Logs]({logs_url}) | [Output]({output_url}))")
-    per_version, shared = _published_per_version_summaries(report)
     intermediate_status.status.types[key] = _TransversalStatusTool(
         name=key,
         summary=summary,
@@ -2448,7 +2541,8 @@ class Audit(
     ) -> module.TransversalDashboardOutput:
         """Get the transversal dashboard content."""
         # The dashboard can be filtered to a single repository with `?repository=<owner>/<repo>`.
-        # When filtered, the page shows the full details of every check, as before the simplification.
+        # When filtered, the page shows the full details of every check; the published images
+        # check is split per version like on the overview, one line in each version section.
         selected_repository = context.params.get("repository")
         if selected_repository is not None:
             data = context.status.repositories.get(selected_repository)
@@ -2474,8 +2568,56 @@ class Audit(
                     )
                     if type_key == _OUTDATED or " " not in type_key:
                         global_types.append(entry)
-                    else:
-                        branch_types.setdefault(type_key.rsplit(" ", 1)[-1], []).append(entry)
+                        continue
+                    branch_name = type_key.rsplit(" ", 1)[-1]
+                    branch_types.setdefault(branch_name, []).append(entry)
+                    if not type_key.startswith(f"{_TRIVY_PUBLISHED_KEY} "):
+                        continue
+                    # One published-images line per version section, with the link to the
+                    # version detail page; entries stored before the per-version summaries
+                    # existed keep their single aggregate line.
+                    for version, summary in sorted(type_data.published_per_version.items()):
+                        plural = "" if summary.image_count == 1 else "s"
+                        branch_types.setdefault(version, []).append(
+                            _DashboardTypeEntry(
+                                name=f"published {summary.image_count} image{plural}",
+                                summary="",
+                                summary_parts=_published_severity_parts(
+                                    summary.severity_counts,
+                                    summary.scan_errors,
+                                ),
+                                vulnerabilities=None,
+                                status="success",
+                                logs_url=None,
+                                output_url=summary.output_url,
+                                pull_request_url=None,
+                            )
+                        )
+                    if type_data.published_shared is not None:
+                        shared = type_data.published_shared
+                        shared_plural = "" if shared.image_count == 1 else "s"
+                        branch_types[branch_name].append(
+                            _DashboardTypeEntry(
+                                name="floating tags",
+                                summary="",
+                                summary_parts=[
+                                    _DashboardSummaryPart(
+                                        text=f"{shared.image_count} image{shared_plural}",
+                                        css_class="",
+                                    ),
+                                    *_published_severity_parts(
+                                        shared.severity_counts,
+                                        shared.scan_errors,
+                                    ),
+                                ],
+                                vulnerabilities=None,
+                                status="success",
+                                logs_url=None,
+                                # The floating-only images are displayed on the aggregate page
+                                output_url=type_data.output_url,
+                                pull_request_url=None,
+                            )
+                        )
             return module.TransversalDashboardOutput(
                 renderer="github_app_geo_project:module/audit/repository.html",
                 data={

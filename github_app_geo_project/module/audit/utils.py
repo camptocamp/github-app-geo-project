@@ -634,6 +634,10 @@ class TrivyPublishedReport(BaseModel):
     """The aggregated result of the published container images scan of a repository."""
 
     branch: str
+    version: str = ""
+    """The version displayed by a per-version detail page, empty on the aggregate page."""
+    summary_output_name: str = ""
+    """Name of the aggregate output this detail page belongs to, empty on the aggregate page."""
     images: list[TrivyPublishedImage] = []
     image_count: int = 0
     """Number of distinct image digests scanned."""

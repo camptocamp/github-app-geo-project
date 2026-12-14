@@ -32,21 +32,8 @@
     opacity: 0.8;
   }
 </style>
-
-{% if renderer_data %}
-<h2>{{ renderer_data['branch'] }}</h2>
-<p class="audit-image-count">
-  {{ renderer_data['image_count'] }} distinct images, {{ renderer_data['tag_count'] }} published tags, {{
-  renderer_data['critical_total'] }} critical vulnerabilities{% if renderer_data['below_threshold_total'] %},
-  {{ renderer_data['below_threshold_total'] }} below the display threshold{% endif %}{% if
-  renderer_data['scan_errors'] %}, {{ renderer_data['scan_errors'] }} scan error(s){% endif %}
-</p>
 <!---->
-{% if not renderer_data['images'] %}
-<p class="audit-no-vulnerability">No published container image found in the publishing configuration.</p>
-{% endif %}
-<!---->
-{% for image in renderer_data['images'] %}
+{% macro image_block(image) %}
 <h3>
   {{ image['repository'] }}{% if image['digest'] %}<small>@{{ image['digest'][:19] }}…</small>{% endif %} {%
   if image['via_sbom'] %}<small>[via SBOM]</small>{% endif %}
@@ -97,5 +84,54 @@
 </ul>
 {% endif %}
 <!---->
-<!-- published images -->
+{% endmacro %}
+<!---->
+{% if renderer_data %}
+<h2>
+  {{ renderer_data['branch'] }}{% if renderer_data['version'] %} — {{ renderer_data['version'] }}{% endif %}
+</h2>
+<p class="audit-image-count">
+  {{ renderer_data['image_count'] }} distinct images, {{ renderer_data['tag_count'] }} published tags, {{
+  renderer_data['critical_total'] }} critical vulnerabilities{% if renderer_data['below_threshold_total'] %},
+  {{ renderer_data['below_threshold_total'] }} below the display threshold{% endif %}{% if
+  renderer_data['scan_errors'] %}, {{ renderer_data['scan_errors'] }} scan error(s){% endif %}
+</p>
+<!---->
+{% if renderer_data['summary_output_name'] %}
+<p class="audit-image-count">
+  <a href="{{ renderer_data['summary_output_name'] }}"
+    >Back to the Trivy published images summary of {{ renderer_data['branch'] }}</a
+  >
+</p>
+{% endif %}
+<!---->
+{% if renderer_data['versions'] %}
+<h3>Published versions</h3>
+<ul>
+  <!---->
+  {% for version in renderer_data['versions'] %}
+  <li>
+    <a href="{{ version['output_name'] }}"><code>{{ version['name'] }}</code></a
+    >: {{ version['image_count'] }} image{{ '' if version['image_count'] == 1 else 's' }}{% if
+    version['summary_parts'] %}, {% for part in version['summary_parts'] %}<span
+      class="{{ part['css_class'] }}"
+      >{{ part['text'] }}</span
+    >{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}
+  </li>
+  {% endfor %}
+  <!-- versions -->
+</ul>
+<!---->
+{% if renderer_data['images'] %}
+<h3>Images reached only through floating tags</h3>
+{% endif %}
+<!---->
+{% elif not renderer_data['images'] %}
+<p class="audit-no-vulnerability">No published container image found in the publishing configuration.</p>
+{% endif %}
+<!---->
+{% for image in renderer_data['images'] %}
+<!---->
+{{ image_block(image) }}
+<!---->
 {% endfor %} {% endif %}
