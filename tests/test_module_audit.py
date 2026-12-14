@@ -42,6 +42,7 @@ from github_app_geo_project.module.audit import (
     _process_trivy_filesystem,
     _process_trivy_published,
     _published_per_version_summaries,
+    _published_version_output_slug,
     _PublishedVersionSummary,
     _remove_dashboard_vuln_section,
     _TransversalStatus,
@@ -1775,6 +1776,29 @@ def _dashboard_status() -> _TransversalStatus:
                         status="error",
                         logs_url="https://example.com/logs/images",
                     ),
+                    "Trivy published images main": _TransversalStatusTool(
+                        name="Trivy published images main",
+                        summary="3 images (4 tags), 1 critical",
+                        summary_parts=[
+                            _TransversalStatusPart(text="3 images (4 tags)"),
+                            _TransversalStatusPart(text="1 critical", severity="critical"),
+                        ],
+                        status="success",
+                        logs_url="https://example.com/logs/published",
+                        output_url="https://example.com/output/published",
+                        published_per_version={
+                            "1.2": _PublishedVersionSummary(
+                                image_count=1,
+                                severity_counts={"critical": 1},
+                                output_url="https://example.com/output/published--1.2",
+                            ),
+                            "main": _PublishedVersionSummary(image_count=1),
+                        },
+                        published_shared=_PublishedVersionSummary(
+                            image_count=1,
+                            severity_counts={"high": 2},
+                        ),
+                    ),
                 }
             ),
             "other/repo": _TransversalStatusRepo(
@@ -1854,6 +1878,18 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                     "output_url": "https://example.com/output/trivy-filesystem",
                     "pull_request_url": "https://example.com/pr/1",
                 },
+                {
+                    "name": "published 1 image",
+                    "summary": "",
+                    "summary_parts": [
+                        {"text": "1 critical", "css_class": "audit-severity-critical"},
+                    ],
+                    "vulnerabilities": None,
+                    "status": "success",
+                    "logs_url": None,
+                    "output_url": "https://example.com/output/published--1.2",
+                    "pull_request_url": None,
+                },
             ],
         },
         {
@@ -1867,6 +1903,44 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                     "status": "error",
                     "logs_url": "https://example.com/logs/images",
                     "output_url": None,
+                    "pull_request_url": None,
+                },
+                {
+                    "name": "Trivy published images main",
+                    "summary": "3 images (4 tags), 1 critical",
+                    "summary_parts": [
+                        {"text": "3 images (4 tags)", "css_class": ""},
+                        {"text": "1 critical", "css_class": "audit-severity-critical"},
+                    ],
+                    "vulnerabilities": None,
+                    "status": "success",
+                    "logs_url": "https://example.com/logs/published",
+                    "output_url": "https://example.com/output/published",
+                    "pull_request_url": None,
+                },
+                {
+                    "name": "published 1 image",
+                    "summary": "",
+                    "summary_parts": [],
+                    "vulnerabilities": None,
+                    "status": "success",
+                    "logs_url": None,
+                    # Per-version summaries stored before the detail pages existed have no link
+                    "output_url": None,
+                    "pull_request_url": None,
+                },
+                {
+                    "name": "floating tags",
+                    "summary": "",
+                    "summary_parts": [
+                        {"text": "1 image", "css_class": ""},
+                        {"text": "2 high", "css_class": "audit-severity-high"},
+                    ],
+                    "vulnerabilities": None,
+                    "status": "success",
+                    "logs_url": None,
+                    # The floating images are displayed on the aggregate page
+                    "output_url": "https://example.com/output/published",
                     "pull_request_url": None,
                 },
             ],
@@ -1911,6 +1985,44 @@ async def test_render_dashboard_repository() -> None:
     assert '<a href="https://example.com/output/trivy-filesystem">Output</a>' in html
     assert '<a href="https://example.com/pr/1">Pull request</a>' in html
     assert '<span class="text-danger">[Error]</span>' in html
+    # The published images are split per version in the version sections
+    assert "<strong>published 1 image</strong>" in html
+    assert '<a href="https://example.com/output/published--1.2">Output</a>' in html
+    assert "<strong>floating tags</strong>" in html
+
+
+@pytest.mark.asyncio
+async def test_get_transversal_dashboard_repository_filter_legacy_published() -> None:
+    """A published entry without per-version summaries keeps its single aggregate line."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy published images main": _TransversalStatusTool(
+                            name="Trivy published images main",
+                            summary="40 images (44 tags), 0 critical, 4 scan error(s)",
+                            summary_parts=[
+                                _TransversalStatusPart(text="40 images (44 tags)"),
+                                _TransversalStatusPart(text="0 critical"),
+                                _TransversalStatusPart(text="4 scan error(s)", severity="high"),
+                            ],
+                            status="success",
+                        )
+                    }
+                )
+            },
+        ),
+        params={"repository": "owner/repo"},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+
+    branch_types = {
+        branch["name"]: [entry["name"] for entry in branch["types"]] for branch in output.data["branches"]
+    }
+    assert branch_types == {"main": ["Trivy published images main"]}
 
 
 @pytest.mark.asyncio
@@ -4638,7 +4750,7 @@ async def test_trivy_published_images_groups_tags_by_digest() -> None:
 
 @pytest.mark.asyncio
 async def test_process_trivy_published_creates_output_and_entry() -> None:
-    """`_process_trivy_published` stores the published images output and the transversal entry."""
+    """`_process_trivy_published` stores the per-version outputs and the transversal entry."""
     context = Mock()
     context.module_event_data = _EventData(type="trivy-published", version="main", versions=["main", "1.0"])
     context.module_config = {}
@@ -4648,6 +4760,13 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
     context.github_project.token = "tok"
     context.service_url = "https://example.com/"
     context.job_id = 77
+
+    stale_output = Mock()
+    stale_output.name = "trivy-published-main--gone"
+    context.session = Mock()
+    context.session.execute = AsyncMock(return_value=Mock(scalars=Mock(return_value=[stale_output])))
+    context.session.delete = AsyncMock()
+    context.session.commit = AsyncMock()
 
     report = audit_utils.TrivyPublishedReport(
         branch="main",
@@ -4666,10 +4785,15 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
                         severity="critical",
                     )
                 ],
-            )
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/floating",
+                digest="sha256:d2",
+                tags=["test"],
+            ),
         ],
-        image_count=1,
-        tag_count=2,
+        image_count=2,
+        tag_count=3,
         critical_total=1,
         scan_errors=0,
     )
@@ -4696,22 +4820,65 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
             )
 
     assert success is True
-    assert short_message == ["1 images (2 tags), 1 critical"]
-    mock_add_output.assert_awaited_once()
-    call = mock_add_output.await_args
-    assert call is not None
-    assert call.args[2] == "trivy-published-main"
-    assert call.args[3] == "github_app_geo_project:module/audit/published-images.html"
+    assert short_message == ["2 images (3 tags), 1 critical"]
+
+    # One detail page per version, then the aggregate page
+    assert mock_add_output.await_count == 3
+    detail_1_0, detail_main, summary_call = mock_add_output.await_args_list
+    assert detail_1_0.args[2] == "trivy-published-main--1.0"
+    assert detail_1_0.args[3] == "github_app_geo_project:module/audit/published-images.html"
+    assert detail_1_0.args[1] == "Trivy published images report main 1.0"
+    detail_data = detail_1_0.kwargs["renderer_data"]
+    assert isinstance(detail_data, audit_utils.TrivyPublishedReport)
+    assert detail_data.version == "1.0"
+    assert detail_data.summary_output_name == "trivy-published-main"
+    assert [image.digest for image in detail_data.images] == ["sha256:d1"]
+    assert detail_data.image_count == 1
+    assert detail_data.tag_count == 2
+    assert detail_data.critical_total == 1
+    assert detail_main.args[2] == "trivy-published-main--main"
+
+    assert summary_call.args[2] == "trivy-published-main"
+    summary_data = summary_call.kwargs["renderer_data"]
+    assert isinstance(summary_data, dict)
+    # The version images are on their detail pages, the aggregate lists the floating ones
+    assert [image["digest"] for image in summary_data["images"]] == ["sha256:d2"]
+    assert summary_data["versions"] == [
+        {
+            "name": "1.0",
+            "output_name": "trivy-published-main--1.0",
+            "image_count": 1,
+            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+        },
+        {
+            "name": "main",
+            "output_name": "trivy-published-main--main",
+            "image_count": 1,
+            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+        },
+    ]
+
+    # The detail page of the version that is not scanned anymore is removed
+    context.session.delete.assert_awaited_once_with(stale_output)
+    context.session.commit.assert_awaited()
+
     types = intermediate_status.status.types
     assert "Trivy published images main" in types
     entry = types["Trivy published images main"]
     assert entry.status == "success"
     assert entry.output_url == "https://example.com/output/camptocamp/c2cgeoportal/trivy-published-main"
-    assert entry.published_shared is None
+    assert entry.published_shared is not None
+    assert entry.published_shared.image_count == 1
     assert sorted(entry.published_per_version) == ["1.0", "main"]
     assert entry.published_per_version["1.0"].image_count == 1
     # The legacy images without severity counts report their threshold count as critical
     assert entry.published_per_version["1.0"].severity_counts == {"critical": 1}
+    assert entry.published_per_version["1.0"].output_url == (
+        "https://example.com/output/camptocamp/c2cgeoportal/trivy-published-main--1.0"
+    )
+    assert entry.published_per_version["main"].output_url == (
+        "https://example.com/output/camptocamp/c2cgeoportal/trivy-published-main--main"
+    )
 
 
 def test_published_per_version_summaries() -> None:
@@ -4850,6 +5017,106 @@ async def test_render_trivy_published_images_template() -> None:
     assert "[no critical]" in rendered
     assert "1 high, 71 medium, 24 low below the display threshold" in rendered
     assert "96 below the display threshold" in rendered
+
+
+def test_published_version_output_slug() -> None:
+    """The version detail output name slug keeps the branch-safe characters."""
+    assert _published_version_output_slug("1.2") == "1.2"
+    assert _published_version_output_slug("v3.5-rc1") == "v3.5-rc1"
+    assert _published_version_output_slug("weird name!") == "weird-name"
+
+
+@pytest.mark.asyncio
+async def test_render_trivy_published_images_version_page() -> None:
+    """The per-version published images page shows the version header and the back link."""
+    version_report = audit_utils.TrivyPublishedReport(
+        branch="main",
+        version="1.0",
+        summary_output_name="trivy-published-main",
+        images=[
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="sha256:d1",
+                tags=["1.0", "latest"],
+                versions=["1.0", "main"],
+                critical_count=1,
+            )
+        ],
+        image_count=1,
+        tag_count=2,
+        critical_total=1,
+    )
+    rendered = await render_template(
+        "github_app_geo_project:module/audit/published-images.html",
+        {"renderer_data": version_report.model_dump()},
+        nonce="test-nonce",
+    )
+    # The Prettier wrapping of the attributes is removed for the markup assertions
+    normalized = re.sub(r"\s+>", ">", " ".join(rendered.split()))
+    assert "main — 1.0" in rendered
+    assert (
+        '<a href="trivy-published-main">Back to the Trivy published images summary of main</a>' in normalized
+    )
+    assert "ghcr.io/camptocamp/img" in rendered
+    assert "[1 critical]" in rendered
+    assert "Published versions" not in rendered
+
+
+@pytest.mark.asyncio
+async def test_render_trivy_published_images_aggregate_sections() -> None:
+    """The aggregate page links the version detail pages and details the floating-only images."""
+    aggregate = audit_utils.TrivyPublishedReport(
+        branch="main",
+        images=[
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/versioned",
+                digest="sha256:d1",
+                tags=["1.0"],
+                versions=["1.0"],
+                critical_count=1,
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/floating",
+                digest="sha256:d2",
+                tags=["test"],
+            ),
+        ],
+        image_count=2,
+        tag_count=2,
+        critical_total=1,
+    ).model_dump()
+    aggregate["images"] = [image for image in aggregate["images"] if not image["versions"]]
+    aggregate["versions"] = [
+        {
+            "name": "1.0",
+            "output_name": "trivy-published-main--1.0",
+            "image_count": 1,
+            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+        },
+        {
+            "name": "main",
+            "output_name": "trivy-published-main--main",
+            "image_count": 1,
+            "summary_parts": [],
+        },
+    ]
+    rendered = await render_template(
+        "github_app_geo_project:module/audit/published-images.html",
+        {"renderer_data": aggregate},
+        nonce="test-nonce",
+    )
+    # The Prettier wrapping of the attributes is removed for the markup assertions
+    normalized = re.sub(r"\s+>", ">", " ".join(rendered.split()))
+    assert "Published versions" in rendered
+    assert (
+        '<a href="trivy-published-main--1.0"><code>1.0</code></a>: 1 image, '
+        '<span class="audit-severity-critical">1 critical</span>' in normalized
+    )
+    assert '<a href="trivy-published-main--main"><code>main</code></a>: 1 image' in normalized
+    assert "Images reached only through floating tags" in rendered
+    assert "ghcr.io/camptocamp/floating" in rendered
+    # The version images are displayed on their detail pages only
+    assert "ghcr.io/camptocamp/versioned" not in rendered
 
 
 def test_sbom_identity_regexp() -> None:

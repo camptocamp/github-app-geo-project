@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-14
+
+### Added
+
+- **Audit**: The `trivy-published` scan now stores one detail output page per published version, `trivy-published-<branch>--<version>`, listing the images that version publishes (with their counts and reported vulnerabilities); the `trivy-published-<branch>` page becomes an aggregate listing the versions with their severity breakdown and a link to each version page, and detailing only the images reached through floating tags. The detail pages of versions that are no longer scanned are removed.
+
+### Changed
+
+- **Audit**: On the `/dashboard/audit` page filtered to a single repository (`?repository=<owner>/<repo>`), the published container images are now split per version like on the overview: every version section gets its own `published N images` line linking the version detail page, instead of a single aggregate `Trivy published images <branch>` line, and the floating tags are grouped on a `floating tags` line of the scanned branch.
+
 ## 2026-12-13
 
 ### Removed
