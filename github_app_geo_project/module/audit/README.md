@@ -295,7 +295,7 @@ summarizing the scan (`N images (M tags), K critical`, and, when any, `T below t
 with an additional **per-version summary**: the number of distinct image digests, the vulnerability
 counts by severity, the scan errors and the URL of the version page, for every version publishing
 images through a `{version}` tag pattern, and the same (without URL) for the images reached only
-through floating tags. The dashboard renders this per-version data as one `published N images` line
+through floating tags. The dashboard renders this per-version data as one `Published N images` line
 per version. The scan shares the
 `trivy.image` configuration (and its `severity-threshold` / `ignore-unfixed` options) with the ArgoCD
 container images scan; there is no separate configuration block.
@@ -419,7 +419,7 @@ check under every branch, all colored per severity:
   listing the vulnerabilities that have a known fix, then all the reported ones in a dimmed (50%
   opacity) group, in decreasing severity order; the `fixable` group is omitted when no vulnerability
   has a fix. The default branch gets its `code` line too when a `SECURITY.md` is present;
-- `published N images`: the published container images of that version, built from the per-version
+- `Published N images`: the published container images of that version, built from the per-version
   summary of the `Trivy published images <branch>` entry: the image count and, when any, the
   vulnerability counts by severity and the scan errors; the images reached only through floating
   tags are grouped on a `floating tags` line of the scanned branch;
@@ -428,7 +428,7 @@ check under every branch, all colored per severity:
 
 A branch without any finding shows its name only, a failed scan is flagged with an `[Error]` marker
 on its line, and a published entry stored before the per-version summaries existed keeps a single
-`published images` line with its aggregate summary until the next scan. The other check entries
+`Published images` line with its aggregate summary until the next scan. The other check entries
 (Dpkg, Renovate, Cleanup, …) are still recorded in the transversal status and reported in the
 job check runs, but they are not displayed on the overview; a repository without any Trivy entry
 does not appear.
@@ -438,9 +438,10 @@ The repository links navigate to the dashboard filtered to a single repository w
 repository (the global checks and, per branch, all the check types) with its summary — the Trivy
 filesystem ones colored per severity —, its `[Error]` marker and the `Logs`/`Output`/`Pull request`
 links. The published container images are also split per version like on the overview: every version
-section gets its `published N images` line linking the `trivy-published-<branch>--<version>` detail
-page, and the scanned branch keeps the aggregate `Trivy published images <branch>` entry (with the
-logs and the aggregate output) and its `floating tags` line. The detailed reports are also accessible
+section gets its `Published N images` line linking the scan job logs and the
+`trivy-published-<branch>--<version>` detail page, and the scanned branch keeps the aggregate
+`Trivy published images <branch>` entry (with the logs and the aggregate output) and its
+`floating tags` line (with the logs and the aggregate output too). The detailed reports are also accessible
 from the `Output` page linked in the pull request bodies and from the project page
 (`/project/<owner>/<repository>`, `Last outputs`).
 

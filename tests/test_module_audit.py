@@ -1648,7 +1648,7 @@ def test_get_transversal_dashboard_branch_grouping() -> None:
                     "status": "success",
                 },
                 {
-                    "label": "published 1 image",
+                    "label": "Published 1 image",
                     "summary": "",
                     "summary_parts": [
                         {"text": "1 critical", "css_class": "audit-severity-critical"},
@@ -1662,7 +1662,7 @@ def test_get_transversal_dashboard_branch_grouping() -> None:
             "name": "main",
             "rows": [
                 {
-                    "label": "published 1 image",
+                    "label": "Published 1 image",
                     "summary": "",
                     "summary_parts": [
                         {"text": "2 high", "css_class": "audit-severity-high"},
@@ -1719,7 +1719,7 @@ def test_get_transversal_dashboard_legacy_published_entry() -> None:
             "name": "main",
             "rows": [
                 {
-                    "label": "published images",
+                    "label": "Published images",
                     "summary": "40 images (44 tags), 0 critical, 4 scan error(s)",
                     "summary_parts": [
                         {"text": "40 images (44 tags)", "css_class": ""},
@@ -1879,14 +1879,14 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                     "pull_request_url": "https://example.com/pr/1",
                 },
                 {
-                    "name": "published 1 image",
+                    "name": "Published 1 image",
                     "summary": "",
                     "summary_parts": [
                         {"text": "1 critical", "css_class": "audit-severity-critical"},
                     ],
                     "vulnerabilities": None,
                     "status": "success",
-                    "logs_url": None,
+                    "logs_url": "https://example.com/logs/published",
                     "output_url": "https://example.com/output/published--1.2",
                     "pull_request_url": None,
                 },
@@ -1919,12 +1919,12 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                     "pull_request_url": None,
                 },
                 {
-                    "name": "published 1 image",
+                    "name": "Published 1 image",
                     "summary": "",
                     "summary_parts": [],
                     "vulnerabilities": None,
                     "status": "success",
-                    "logs_url": None,
+                    "logs_url": "https://example.com/logs/published",
                     # Per-version summaries stored before the detail pages existed have no link
                     "output_url": None,
                     "pull_request_url": None,
@@ -1938,7 +1938,7 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                     ],
                     "vulnerabilities": None,
                     "status": "success",
-                    "logs_url": None,
+                    "logs_url": "https://example.com/logs/published",
                     # The floating images are displayed on the aggregate page
                     "output_url": "https://example.com/output/published",
                     "pull_request_url": None,
@@ -1985,9 +1985,12 @@ async def test_render_dashboard_repository() -> None:
     assert '<a href="https://example.com/output/trivy-filesystem">Output</a>' in html
     assert '<a href="https://example.com/pr/1">Pull request</a>' in html
     assert '<span class="text-danger">[Error]</span>' in html
-    # The published images are split per version in the version sections
-    assert "<strong>published 1 image</strong>" in html
+    # The published images are split per version in the version sections, each line linking the
+    # version detail page and the logs of the shared scan job
+    assert "<strong>Published 1 image</strong>" in html
     assert '<a href="https://example.com/output/published--1.2">Output</a>' in html
+    # Aggregate entry, the two version lines and the floating tags line
+    assert html.count('<a href="https://example.com/logs/published">Logs</a>') == 4
     assert "<strong>floating tags</strong>" in html
 
 
@@ -2592,7 +2595,7 @@ async def test_dashboard_renders_per_version_published_rows() -> None:
 
     assert "<strong>1.0</strong>" in html
     assert "code:" in html
-    assert "published 1 image:" in html
+    assert "Published 1 image:" in html
     assert '<span class="audit-severity-critical">5 critical vulnerabilities</span>' in html
     assert '<span class="audit-severity-critical">1 critical</span>' in html
     assert '<span class="audit-severity-medium">3 medium</span>' in html
