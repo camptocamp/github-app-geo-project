@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-15
+
+### Fixed
+
+- **Audit**: On the `/dashboard/audit` page filtered to a single repository (`?repository=<owner>/<repo>`), the per-version `Published N images` lines and the `floating tags` line now link the logs of the `trivy-published (<branch>)` scan job, like the aggregate entry; they had no `Logs` link at all.
+
+### Changed
+
+- **Audit**: The published container images lines of the audit dashboard are titled `Published N images` (was `published N images`), and the legacy aggregate line `Published images`.
+
 ## 2026-12-14
 
 ### Added

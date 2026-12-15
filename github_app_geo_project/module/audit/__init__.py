@@ -257,7 +257,7 @@ class _DashboardBranchRow(TypedDict):
     """One check-type line of a branch of the transversal dashboard."""
 
     label: str
-    """The check displayed by the line: `code`, `published N images`, `floating tags`, `ArgoCD images`."""
+    """The check displayed by the line: `code`, `Published N images`, `floating tags`, `ArgoCD images`."""
     summary: str
     """The plain summary, displayed in red when the line has no severity-colored parts."""
     summary_parts: list[_DashboardSummaryPart]
@@ -2574,13 +2574,13 @@ class Audit(
                     if not type_key.startswith(f"{_TRIVY_PUBLISHED_KEY} "):
                         continue
                     # One published-images line per version section, with the link to the
-                    # version detail page; entries stored before the per-version summaries
-                    # existed keep their single aggregate line.
+                    # version detail page and to the logs of the scan job; entries stored
+                    # before the per-version summaries existed keep their single aggregate line.
                     for version, summary in sorted(type_data.published_per_version.items()):
                         plural = "" if summary.image_count == 1 else "s"
                         branch_types.setdefault(version, []).append(
                             _DashboardTypeEntry(
-                                name=f"published {summary.image_count} image{plural}",
+                                name=f"Published {summary.image_count} image{plural}",
                                 summary="",
                                 summary_parts=_published_severity_parts(
                                     summary.severity_counts,
@@ -2588,7 +2588,9 @@ class Audit(
                                 ),
                                 vulnerabilities=None,
                                 status="success",
-                                logs_url=None,
+                                # The per-version detail pages have no job of their own: the
+                                # images are all scanned by the `trivy-published (<branch>)` job
+                                logs_url=type_data.logs_url,
                                 output_url=summary.output_url,
                                 pull_request_url=None,
                             )
@@ -2612,7 +2614,7 @@ class Audit(
                                 ],
                                 vulnerabilities=None,
                                 status="success",
-                                logs_url=None,
+                                logs_url=type_data.logs_url,
                                 # The floating-only images are displayed on the aggregate page
                                 output_url=type_data.output_url,
                                 pull_request_url=None,
@@ -2689,7 +2691,7 @@ class Audit(
                         plural = "" if summary.image_count == 1 else "s"
                         rows_by_branch.setdefault(version, []).append(
                             _DashboardBranchRow(
-                                label=f"published {summary.image_count} image{plural}",
+                                label=f"Published {summary.image_count} image{plural}",
                                 summary="",
                                 summary_parts=_published_severity_parts(
                                     summary.severity_counts,
@@ -2724,7 +2726,7 @@ class Audit(
                     # Entries stored before the per-version summaries existed
                     rows_by_branch[branch_name].append(
                         _DashboardBranchRow(
-                            label="published images",
+                            label="Published images",
                             summary=type_data.summary,
                             summary_parts=parts_of(type_data),
                             vulnerabilities=None,
