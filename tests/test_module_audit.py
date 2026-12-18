@@ -2049,6 +2049,41 @@ async def test_get_transversal_dashboard_repository_filter_legacy_published() ->
 
 
 @pytest.mark.asyncio
+async def test_get_transversal_dashboard_repository_filter_failed_version() -> None:
+    """A failed version line of the repository-filtered view keeps the error status."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy published images main": _TransversalStatusTool(
+                            name="Trivy published images main",
+                            summary="0 images (1 tags), 1 scan error(s)",
+                            status="error",
+                            published_per_version={
+                                "1.0": _PublishedVersionSummary(image_count=0, scan_errors=1, status="error")
+                            },
+                            published_shared=_PublishedVersionSummary(image_count=0, scan_errors=1),
+                        )
+                    }
+                )
+            },
+        ),
+        params={"repository": "owner/repo"},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+
+    branches = {branch["name"]: branch["types"] for branch in output.data["branches"]}
+    assert branches["1.0"][0]["name"] == "Published 0 images"
+    assert branches["1.0"][0]["status"] == "error"
+    # The floating tags row has no status of its own: it inherits the aggregate error one
+    floating = next(entry for entry in branches["main"] if entry["name"] == "floating tags")
+    assert floating["status"] == "error"
+
+
+@pytest.mark.asyncio
 async def test_render_dashboard_repository_unknown() -> None:
     """An unknown repository renders nothing."""
     html = await render_template(
@@ -5335,6 +5370,51 @@ def test_published_per_version_summaries() -> None:
     assert shared.image_count == 1
     assert shared.severity_counts == {}
     assert shared.scan_errors == 1
+    # The only image attributed to the floating summary failed: it is not a successful scan
+    assert per_version["1.0"].status == "success"
+    assert per_version["main"].status == "success"
+    assert shared.status == "error"
+
+
+def test_published_per_version_summaries_status() -> None:
+    """The version summary is in error only when nothing was scanned successfully for it."""
+    report = audit_utils.TrivyPublishedReport(
+        branch="main",
+        images=[
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="sha256:d1",
+                tags=["1.0"],
+                versions=["1.0"],
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="",
+                tags=["1.0"],
+                versions=["1.0"],
+                scan_error="Could not resolve the digest of the tag `1.0`: registry error 403",
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/other",
+                digest="",
+                tags=["2.0"],
+                versions=["2.0"],
+                scan_error="Could not resolve the digest of the tag `2.0`: registry error 403",
+            ),
+        ],
+        image_count=1,
+        tag_count=3,
+    )
+
+    per_version, shared = _published_per_version_summaries(report)
+
+    assert shared is None
+    assert per_version["1.0"].image_count == 1
+    assert per_version["1.0"].scan_errors == 1
+    assert per_version["1.0"].status == "success"
+    assert per_version["2.0"].image_count == 0
+    assert per_version["2.0"].scan_errors == 1
+    assert per_version["2.0"].status == "error"
 
 
 def test_published_per_version_summaries_empty() -> None:
@@ -6484,6 +6564,48 @@ async def test_process_trivy_published_all_resolve_failed_is_not_clean() -> None
     ]
     # The failed resolutions are attributed to their versions on the per-version summaries
     assert {
-        version: (summary.image_count, summary.scan_errors)
+        version: (summary.image_count, summary.scan_errors, summary.status)
         for version, summary in entry.published_per_version.items()
-    } == {"1.0": (0, 1), "main": (0, 1)}
+    } == {"1.0": (0, 1, "error"), "main": (0, 1, "error")}
+
+
+@pytest.mark.asyncio
+async def test_dashboard_renders_failed_version_published_rows() -> None:
+    """A version whose scan failed keeps the `[Error]` marker on its own dashboard row."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy published images main": _TransversalStatusTool(
+                            name="Trivy published images main",
+                            summary="0 images (2 tags), 2 scan error(s)",
+                            status="error",
+                            published_per_version={
+                                "1.0": _PublishedVersionSummary(
+                                    image_count=0,
+                                    scan_errors=1,
+                                    status="error",
+                                ),
+                                # Legacy entries stored without a status inherit the aggregate one
+                                "2.0": _PublishedVersionSummary(image_count=0, scan_errors=1),
+                            },
+                        ),
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+    html = await render_template(output.renderer, output.data, nonce="the-nonce")
+    normalized = re.sub(r"\s+", " ", html)
+
+    assert "<strong>1.0</strong>" in normalized
+    assert "<strong>2.0</strong>" in normalized
+    # Both rows are in error: the one with its own status, the legacy one by inheritance
+    assert normalized.count("Published 0 images:") == 2
+    assert normalized.count('<span class="text-danger">[Error]</span>') == 2
+    assert "no vulnerabilities" not in normalized

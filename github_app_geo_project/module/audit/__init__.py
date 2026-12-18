@@ -116,6 +116,9 @@ class _PublishedVersionSummary(BaseModel):
     """Number of vulnerabilities with a known fix, by lowercase severity, across the images of this version."""
     scan_errors: int = 0
     """Number of images of this version that could not be scanned or resolved."""
+    status: str = ""
+    """`success`/`error` of this version on the scan, empty on stored entries from before
+    this field, in which case the dashboard row inherits the aggregate entry status."""
     output_url: str | None = None
     """URL of the `trivy-published-<branch>--<version>` detail page, empty on legacy entries."""
 
@@ -1346,6 +1349,8 @@ def _published_per_version_summaries(
     """
     per_version: dict[str, _PublishedVersionSummary] = {}
     shared = _PublishedVersionSummary()
+    # Number of images and references attributed to each summary, keyed by identity
+    attempts: dict[int, int] = {}
     for image in report.images:
         targets = [per_version.setdefault(version, _PublishedVersionSummary()) for version in image.versions]
         if not targets:
@@ -1353,6 +1358,7 @@ def _published_per_version_summaries(
         # Legacy scan results (and test fixtures) may carry only the threshold-filtered count.
         counts = image.severity_counts or ({"critical": image.critical_count} if image.critical_count else {})
         for target in targets:
+            attempts[id(target)] = attempts.get(id(target), 0) + 1
             if image.digest:
                 target.image_count += 1
             for severity, count in counts.items():
@@ -1361,6 +1367,12 @@ def _published_per_version_summaries(
                 target.fixable_counts[severity] = target.fixable_counts.get(severity, 0) + count
             if image.scan_error:
                 target.scan_errors += 1
+    # The row of a version is in error when nothing was scanned successfully for it: every image
+    # or reference attributed to it failed to scan or to resolve
+    for summary in [*per_version.values(), shared]:
+        attempted = attempts.get(id(summary), 0)
+        if attempted:
+            summary.status = "error" if attempted == summary.scan_errors else "success"
     has_shared = bool(shared.image_count or shared.scan_errors)
     return per_version, shared if has_shared else None
 
@@ -2641,7 +2653,7 @@ class Audit(
                                 summary="",
                                 summary_parts=parts,
                                 vulnerabilities=vulnerabilities,
-                                status="success",
+                                status=summary.status or type_data.status,
                                 # The per-version detail pages have no job of their own: the
                                 # images are all scanned by the `trivy-published (<branch>)` job
                                 logs_url=type_data.logs_url,
@@ -2669,7 +2681,7 @@ class Audit(
                                     *parts,
                                 ],
                                 vulnerabilities=vulnerabilities,
-                                status="success",
+                                status=shared.status or type_data.status,
                                 logs_url=type_data.logs_url,
                                 # The floating-only images are displayed on the aggregate page
                                 output_url=type_data.output_url,
@@ -2756,7 +2768,7 @@ class Audit(
                                 summary="",
                                 summary_parts=parts,
                                 vulnerabilities=vulnerabilities,
-                                status="success",
+                                status=summary.status or type_data.status,
                             )
                         )
                     if type_data.published_shared is not None:
@@ -2779,7 +2791,7 @@ class Audit(
                                     *parts,
                                 ],
                                 vulnerabilities=vulnerabilities,
-                                status="success",
+                                status=shared.status or type_data.status,
                             )
                         )
                 elif type_data.summary_parts or type_data.summary or type_data.status == "error":
