@@ -134,10 +134,15 @@ async def _list_open_patch_pull_requests(
             break
         assert pull_requests is not None
         for pull_request in pull_requests:
-            if pull_request.head is not None and pull_request.head.ref.startswith(prefix):
-                patch_pull_requests.append(pull_request)
-                if len(patch_pull_requests) >= limit:
-                    break
+            if pull_request.head is None or not pull_request.head.ref.startswith(prefix):
+                continue
+            # After the prefix comes the run id: a branch of another target branch whose name starts
+            # with this one (prod-2-10 vs prod-2-10-advance) must not match.
+            if not pull_request.head.ref[len(prefix) :].isdigit():
+                continue
+            patch_pull_requests.append(pull_request)
+            if len(patch_pull_requests) >= limit:
+                break
         if len(pull_requests) < per_page:
             # Last page, no need to ask for the next one.
             break
@@ -148,13 +153,15 @@ async def _list_open_patch_pull_requests(
 async def _find_reusable_patch_pull_request(
     context: module.ProcessContext[dict[str, Any], dict[str, Any]],
     pull_requests: list[githubkit_schemas.latest.models.PullRequest],
+    target_branch: str,
 ) -> githubkit_schemas.latest.models.PullRequest | None:
     """
     Find an open patch pull request that can be updated in place of creating a new one.
 
-    Only a pull request whose head commit was created by the patch module is reusable, to never force push
-    over the commits added by a human contributor. This avoids opening a new pull request on every run of a
-    scheduled workflow whose patch is not merged yet.
+    Only a pull request that targets the branch being patched and whose head commit was created by the
+    patch module is reusable, to never force push over the commits added by a human contributor or over
+    the head branch of a pull request of another target branch. This avoids opening a new pull request on
+    every run of a scheduled workflow whose patch is not merged yet.
     """
 
     async def _is_patch_commit(pull_request: githubkit_schemas.latest.models.PullRequest) -> bool:
@@ -180,8 +187,13 @@ async def _find_reusable_patch_pull_request(
 
     reusable = await asyncio.gather(*[_is_patch_commit(pull_request) for pull_request in pull_requests])
     for pull_request, is_reusable in zip(pull_requests, reusable, strict=True):
-        if is_reusable:
-            return pull_request
+        if not is_reusable:
+            continue
+        if pull_request.base is None or pull_request.base.ref != target_branch:
+            # Reusing a pull request of another target branch would force push commits based on the
+            # wrong branch over its head branch.
+            continue
+        return pull_request
     return None
 
 
@@ -311,7 +323,11 @@ async def _create_or_update_pull_request(
         )
         _LOGGER.warning(summary)
         return summary
-    reusable_pull_request = await _find_reusable_patch_pull_request(context, open_patch_pull_requests)
+    reusable_pull_request = await _find_reusable_patch_pull_request(
+        context,
+        open_patch_pull_requests,
+        target_branch,
+    )
     if reusable_pull_request is not None and reusable_pull_request.head is not None:
         new_branch = reusable_pull_request.head.ref
         _LOGGER.info(
@@ -672,6 +688,10 @@ class Patch(module.Module[dict[str, Any], dict[str, Any], dict[str, Any], Any]):
                 artifact.created_at.timestamp() if artifact.created_at is not None else float("-inf")
             ),
         )
+
+        # The listing endpoint also returns the artifacts of the previous attempts of the run; keep only
+        # the newest artifact per name, applying an artifact twice fails with 'already exists in index'.
+        artifacts = list({artifact.name: artifact for artifact in artifacts}.values())
 
         result_message: list[str] = []
         error_messages: list[str] = []

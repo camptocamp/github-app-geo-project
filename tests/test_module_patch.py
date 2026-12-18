@@ -189,13 +189,18 @@ class TestGetActions:
         assert len(actions) == 0
 
 
-def _make_artifact(name: str = "Apply HELM generated files.patch", expired: bool = False):
+def _make_artifact(
+    name: str = "Apply HELM generated files.patch",
+    expired: bool = False,
+    artifact_id: int = 999,
+    timestamp: float = 1000.0,
+):
     artifact = MagicMock()
     artifact.name = name
-    artifact.id = 999
+    artifact.id = artifact_id
     artifact.expired = expired
     artifact.created_at = MagicMock()
-    artifact.created_at.timestamp.return_value = 1000.0
+    artifact.created_at.timestamp.return_value = timestamp
     return artifact
 
 
@@ -221,10 +226,12 @@ def _make_commit(message: str):
     return commit
 
 
-def _make_open_pull_request(head_ref: str):
+def _make_open_pull_request(head_ref: str, base_ref: str = "main"):
     pull_request = MagicMock()
     pull_request.head = MagicMock()
     pull_request.head.ref = head_ref
+    pull_request.base = MagicMock()
+    pull_request.base.ref = base_ref
     return pull_request
 
 
@@ -866,7 +873,7 @@ class TestBranchOverride:
             head_branch="main",
             run_id=42,
             artifacts=[_make_artifact("Update the l10n files [prod-2-9].patch")],
-            open_pull_requests=[_make_open_pull_request("ghci/patch/prod-2-9-41")],
+            open_pull_requests=[_make_open_pull_request("ghci/patch/prod-2-9-41", "prod-2-9")],
             head_commit=_make_commit(_PATCH_COMMIT_MESSAGE),
         )
         event_data.workflow_run.event = "schedule"
@@ -995,7 +1002,7 @@ class TestReusablePullRequest:
             head_branch="prod-2-9",
             run_id=43,
             artifacts=[_make_artifact("Update the l10n files.patch")],
-            open_pull_requests=[_make_open_pull_request("ghci/patch/prod-2-9-41")],
+            open_pull_requests=[_make_open_pull_request("ghci/patch/prod-2-9-41", "prod-2-9")],
             head_commit=_make_commit(_PATCH_COMMIT_MESSAGE),
         )
 
@@ -1043,7 +1050,7 @@ class TestReusablePullRequest:
             head_branch="prod-2-9",
             run_id=43,
             artifacts=[_make_artifact("Update the l10n files.patch")],
-            open_pull_requests=[_make_open_pull_request("ghci/patch/prod-2-9-41")],
+            open_pull_requests=[_make_open_pull_request("ghci/patch/prod-2-9-41", "prod-2-9")],
             head_commit=_make_commit("A commit pushed by a human"),
         )
 
@@ -1079,6 +1086,159 @@ class TestReusablePullRequest:
         assert result.success is not False
         mock_create_pr.assert_called_once()
         assert mock_create_pr.call_args[0][1] == "ghci/patch/prod-2-9-43"
+
+    @pytest.mark.asyncio
+    async def test_pull_request_of_a_prefixed_branch_is_not_reused(
+        self, mock_context, mock_github_project, tmp_path
+    ):
+        # The head branch `ghci/patch/prod-2-10-advance-<run>` starts with `ghci/patch/prod-2-10-`
+        # but patches another target branch, it must not be reused for the `prod-2-10` patch.
+        patch_module = Patch()
+        event_data = _setup_process_mocks(
+            mock_context,
+            mock_github_project,
+            head_branch="prod-2-11",
+            run_id=44,
+            artifacts=[_make_artifact("Interrupted upgrade to 2.10 [prod-2-10].patch")],
+            open_pull_requests=[
+                _make_open_pull_request("ghci/patch/prod-2-10-advance-41", "prod-2-10-advance"),
+            ],
+            head_commit=_make_commit(_PATCH_COMMIT_MESSAGE),
+        )
+        event_data.workflow_run.event = "schedule"
+
+        mock_create_subprocess_exec, _ = _mock_subprocess()
+        mock_pull_request = MagicMock()
+        mock_pull_request.html_url = "https://github.com/camptocamp/test-repo/pull/10"
+
+        with (
+            patch("githubkit.webhooks.parse_obj", return_value=event_data),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=_mock_working_tree(tmp_path),
+            ),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.has_changes",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.create_commit",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.create_pull_request",
+                new_callable=AsyncMock,
+                return_value=PullRequestResult(PullRequestStatus.CREATED, mock_pull_request),
+            ) as mock_create_pr,
+            patch("asyncio.create_subprocess_exec", side_effect=mock_create_subprocess_exec),
+        ):
+            result = await patch_module.process(mock_context)
+
+        assert result.success is not False
+        mock_create_pr.assert_called_once()
+        assert mock_create_pr.call_args[0][0] == "prod-2-10"
+        assert mock_create_pr.call_args[0][1] == "ghci/patch/prod-2-10-44"
+
+    @pytest.mark.asyncio
+    async def test_pull_request_of_another_base_branch_is_not_reused(
+        self, mock_context, mock_github_project, tmp_path
+    ):
+        patch_module = Patch()
+        event_data = _setup_process_mocks(
+            mock_context,
+            mock_github_project,
+            head_branch="prod-2-11",
+            run_id=44,
+            artifacts=[_make_artifact("Interrupted upgrade to 2.10 [prod-2-10].patch")],
+            open_pull_requests=[
+                _make_open_pull_request("ghci/patch/prod-2-10-41", "prod-2-10-advance"),
+            ],
+            head_commit=_make_commit(_PATCH_COMMIT_MESSAGE),
+        )
+        event_data.workflow_run.event = "schedule"
+
+        mock_create_subprocess_exec, _ = _mock_subprocess()
+        mock_pull_request = MagicMock()
+        mock_pull_request.html_url = "https://github.com/camptocamp/test-repo/pull/11"
+
+        with (
+            patch("githubkit.webhooks.parse_obj", return_value=event_data),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=_mock_working_tree(tmp_path),
+            ),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.has_changes",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.create_commit",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.create_pull_request",
+                new_callable=AsyncMock,
+                return_value=PullRequestResult(PullRequestStatus.CREATED, mock_pull_request),
+            ) as mock_create_pr,
+            patch("asyncio.create_subprocess_exec", side_effect=mock_create_subprocess_exec),
+        ):
+            result = await patch_module.process(mock_context)
+
+        assert result.success is not False
+        mock_create_pr.assert_called_once()
+        assert mock_create_pr.call_args[0][0] == "prod-2-10"
+        assert mock_create_pr.call_args[0][1] == "ghci/patch/prod-2-10-44"
+
+
+class TestDuplicateArtifacts:
+    @pytest.mark.asyncio
+    async def test_artifact_of_a_previous_attempt_is_applied_only_once(
+        self, mock_context, mock_github_project, tmp_path
+    ):
+        # The run artifact listing also returns the artifacts of the previous attempts of the run,
+        # the same artifact name must not be applied twice.
+        patch_module = Patch()
+        event_data = _setup_process_mocks(
+            mock_context,
+            mock_github_project,
+            artifacts=[
+                _make_artifact("Interrupted upgrade to 2.10.patch", artifact_id=1, timestamp=1000.0),
+                _make_artifact("Interrupted upgrade to 2.10.patch", artifact_id=2, timestamp=2000.0),
+            ],
+        )
+
+        mock_create_subprocess_exec, _ = _mock_subprocess()
+
+        with (
+            patch("githubkit.webhooks.parse_obj", return_value=event_data),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=_mock_working_tree(tmp_path),
+            ),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.has_changes",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "github_app_geo_project.module.patch.module_utils.create_commit",
+                new_callable=AsyncMock,
+                return_value=True,
+            ) as mock_create_commit,
+            patch("asyncio.create_subprocess_exec", side_effect=mock_create_subprocess_exec),
+        ):
+            result = await patch_module.process(mock_context)
+
+        assert result.success is not False
+        download = mock_github_project.aio_github.rest.actions.async_download_artifact
+        assert download.await_count == 1
+        assert download.await_args is not None
+        assert download.await_args.kwargs["artifact_id"] == 2
+        mock_create_commit.assert_awaited_once()
 
 
 class TestArtifactErrors:

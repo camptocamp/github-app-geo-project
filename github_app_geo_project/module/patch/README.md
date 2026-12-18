@@ -20,9 +20,11 @@ that the workflow produced no change and there is nothing to apply.
 If the target branch is protected (e.g. `main`) and the direct push is rejected by GitHub, with the classic
 branch protection (`GH006`) or with the repository rules (`GH013`), the module will automatically:
 
-- Reuse the open `ghci/patch/<target-branch>-*` pull request whose head commit was created by the patch module,
-  by force pushing the new commit on its head branch, so a scheduled workflow does not open a new pull request
-  on every run. A pull request with a head commit pushed by somebody else is never reused.
+- Reuse the open `ghci/patch/<target-branch>-<run-id>` pull request that targets the branch being patched and
+  whose head commit was created by the patch module, by force pushing the new commit on its head branch, so a
+  scheduled workflow does not open a new pull request on every run. A pull request with a head commit pushed by
+  somebody else, or targeting another branch, is never reused (a branch like `prod-2-10-advance` that only
+  shares a prefix with the target branch is not confused with `prod-2-10`).
 - Otherwise create a new branch named `ghci/patch/<target-branch>-<run-id>`.
 - Push the commit to the new branch.
 - Open a pull request targeting the protected branch with auto-merge enabled.
@@ -41,7 +43,9 @@ every supported version. For that case the artifact name can carry the target br
 
 The `<message>` part is used as the commit message and as the pull request title, and the patch is applied on
 `<branch>` instead of the branch of the workflow run. The artifacts of a single run are grouped by target
-branch: one worktree and one pull request per branch.
+branch: one worktree and one pull request per branch. The artifact listing of a run also contains the artifacts
+of its previous attempts; for a given artifact name only the newest one is applied, to never apply the same
+patch twice.
 
 A patch targeting another branch is never committed directly on it: it always lands through a
 `ghci/patch/<branch>-<run-id>` pull request, reused from the previous run when it is still open, so the

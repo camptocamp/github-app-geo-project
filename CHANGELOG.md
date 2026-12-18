@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-18
+
+### Fixed
+
+- **Patch**: The open `ghci/patch/` pull requests are now matched exactly on the target branch: a branch like `prod-2-10-advance` that only shares a prefix with the target branch `prod-2-10` is no longer reused (and its pull request no longer receives commits based on the wrong branch), and a reusable pull request must also target the branch being patched.
+- **Patch**: The artifacts of the previous attempts of a workflow run, still listed by the run artifacts endpoint, are deduplicated by name (the newest one is kept) instead of being applied one after the other and failing with `already exists in index`.
+
 ## 2026-12-15
 
 ### Fixed
