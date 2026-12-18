@@ -1184,9 +1184,14 @@ async def _process_trivy(
         for message in messages:
             _LOGGER.info(message)
 
-    # An image that could not be scanned is an error of the scan itself, not a vulnerability:
-    # the job is in error only when every scanned image failed to scan.
-    fatal = report.scan_errors > 0 and report.scan_errors >= report.image_count
+    # An image that could not be scanned, and a chart that failed to render, are errors of the
+    # scan itself, not vulnerabilities: the job is in error only when nothing was scanned
+    # successfully (every discovered image failed, or no image could be discovered at all).
+    scanned_images = {image.image for app in report.applications for image in app.images if image.image}
+    failed_images = {
+        image.image for app in report.applications for image in app.images if image.image and image.scan_error
+    }
+    fatal = report.scan_errors > 0 and scanned_images == failed_images
     success = not fatal
 
     # One detail page per distinct image that has a reported vulnerability, below the display
@@ -1455,9 +1460,11 @@ async def _process_trivy_published(
         for message in messages:
             _LOGGER.info(message)
 
-    # An image that could not be scanned is an error of the scan itself, not a vulnerability:
-    # the job is in error only when every scanned image failed to scan.
-    fatal = 0 < report.image_count <= report.scan_errors
+    # An image that could not be scanned, and a tag whose digest could not be resolved, are
+    # errors of the scan itself, not vulnerabilities: the job is in error when nothing was
+    # scanned successfully, every scanned image failed or no tag resolved at all.
+    failed_scanned = sum(1 for image in report.images if image.scan_error)
+    fatal = report.scan_errors > 0 and report.image_count == failed_scanned
     success = not fatal
 
     per_version, shared = _published_per_version_summaries(report)

@@ -1299,7 +1299,9 @@ async def trivy_images(
             images_report.append(TrivyImage(image="", scan_error=app_errors[application]))
         applications_report.append(TrivyApplication(application=application, images=images_report))
 
-    scan_errors = sum(1 for result in scanned if result.scan_error)
+    # A chart that fails to render produces no image but is a scan error of the same nature:
+    # a discovery where nothing could be scanned must not be presented as a clean one
+    scan_errors = sum(1 for result in scanned if result.scan_error) + len(app_errors)
     critical_total = sum(result.critical_count for result in scanned)
     severity_total = sum_severity_counts(result.severity_counts for result in scanned)
     fixable_total = sum_severity_counts(result.fixable_counts for result in scanned)
@@ -1635,7 +1637,9 @@ async def trivy_published_images(
         )
         messages[-1].title = "Published tags whose digest could not be resolved"
 
-    scan_errors = sum(1 for result in scanned if result.scan_error)
+    # A tag whose digest could not be resolved never reaches the scan but is a scan error:
+    # a lookup where nothing was resolved must not be presented as a clean scan
+    scan_errors = sum(1 for result in scanned if result.scan_error) + len(resolve_errors)
     critical_total = sum(result.critical_count for result in scanned)
     severity_total = sum_severity_counts(result.severity_counts for result in scanned)
     fixable_total = sum_severity_counts(result.fixable_counts for result in scanned)

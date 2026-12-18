@@ -6216,3 +6216,181 @@ async def test_trivy_images_reports_the_inaccessible_images(
         assert "ghcr.io/camptocamp/private:1" not in command
         assert "ghcr.io/camptocamp/deleted:1" not in command
     assert any(command[-1] == "ghcr.io/camptocamp/public:1" for command in commands)
+
+
+@pytest.mark.asyncio
+async def test_trivy_images_render_failures_count_as_scan_errors(tmp_path: Path) -> None:
+    """Applications whose chart fails to render count as scan errors of the report."""
+
+    async def fake_application_images(cwd: anyio.Path, application: str) -> tuple[set[str], str]:
+        return set(), "Helm template failed"
+
+    with (
+        patch.object(audit_utils, "_TRIVY_CACHE_DIR", str(tmp_path / "trivy-cache")),
+        patch.object(
+            audit_utils,
+            "discover_applications",
+            new=AsyncMock(return_value=["apps/int/demo/app", "apps/int/demo/other"]),
+        ),
+        patch.object(
+            audit_utils,
+            "application_images",
+            new=AsyncMock(side_effect=fake_application_images),
+        ),
+        patch.object(audit_utils.module_utils, "run_timeout", new=AsyncMock()),
+    ):
+        report, _messages = await audit_utils.trivy_images("main", anyio.Path(tmp_path), {}, {}, "ghs_token")
+
+    assert report.image_count == 0
+    assert report.scan_errors == 2
+    assert report.counts == ""
+
+
+@pytest.mark.asyncio
+async def test_process_trivy_all_render_failed_is_not_clean() -> None:
+    """When every chart fails to render, the entry does not claim `no vulnerabilities`."""
+    context = Mock()
+    context.module_event_data = _EventData(type="trivy", version="main")
+    context.module_config = {}
+    context.github_project = Mock()
+    context.github_project.owner = "camptocamp"
+    context.github_project.repository = "argocd-gs-gmf-apps"
+    context.github_project.token = "tok"
+    context.service_url = "https://example.com/"
+    context.job_id = 99
+    context.session = Mock()
+    context.session.execute = AsyncMock(return_value=Mock(scalars=Mock(return_value=[])))
+    context.session.delete = AsyncMock()
+    context.session.commit = AsyncMock()
+
+    report = audit_utils.TrivyReport(
+        branch="main",
+        applications=[
+            audit_utils.TrivyApplication(
+                application="apps/int/demo/app",
+                images=[audit_utils.TrivyImage(image="", scan_error="Helm template failed")],
+            )
+        ],
+        image_count=0,
+        scan_errors=1,
+    )
+    issue_check = module_utils.DashboardIssue("")
+    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        mock_cm = _make_worktree_mock(Path(tmpdirname))
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch.object(audit_utils, "trivy_images", new=AsyncMock(return_value=(report, []))),
+            patch("github_app_geo_project.module.audit.module_utils.add_output", new=AsyncMock()),
+        ):
+            short_message, success = await _process_trivy(context, issue_check, intermediate_status)
+
+    assert success is False
+    assert short_message == ["1 applications, 0 images, 1 scan error(s)"]
+    entry = intermediate_status.status.types["Trivy images main"]
+    assert entry.status == "error"
+    assert [part.text for part in entry.summary_parts] == [
+        "1 applications",
+        "0 images",
+        "1 scan error(s)",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_trivy_published_images_resolve_failures_count_as_scan_errors() -> None:
+    """Tags whose digest cannot be resolved count as scan errors of the report."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        root = Path(tmpdirname)
+        (root / ".github").mkdir()
+        (root / ".github" / "publish.yaml").write_text(
+            "docker:\n  images:\n    - name: camptocamp/img\n      tags: ['{version}', 'latest']\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch.object(audit_utils, "_TRIVY_CACHE_DIR", str(root / "trivy-cache")),
+            patch.object(
+                audit_utils,
+                "_resolve_tag_digest",
+                AsyncMock(return_value=(None, "registry error 403")),
+            ),
+            patch.object(audit_utils, "scan_image", new=AsyncMock()) as mock_scan,
+        ):
+            report, _messages = await audit_utils.trivy_published_images(
+                "main",
+                anyio.Path(root),
+                {},
+                {},
+                ["1.0", "2.0"],
+                "token",
+            )
+
+    assert report.image_count == 0
+    assert report.tag_count == 3
+    assert report.scan_errors == 3
+    assert report.counts == ""
+    mock_scan.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_trivy_published_all_resolve_failed_is_not_clean() -> None:
+    """When every digest resolution fails, the entry does not claim `no vulnerabilities`."""
+    context = Mock()
+    context.module_event_data = _EventData(type="trivy-published", version="main", versions=["main", "1.0"])
+    context.module_config = {}
+    context.github_project = Mock()
+    context.github_project.owner = "camptocamp"
+    context.github_project.repository = "c2cgeoportal"
+    context.github_project.token = "tok"
+    context.service_url = "https://example.com/"
+    context.job_id = 77
+
+    stale_output = Mock()
+    stale_output.name = "trivy-published-main--gone"
+    context.session = Mock()
+    context.session.execute = AsyncMock(return_value=Mock(scalars=Mock(return_value=[stale_output])))
+    context.session.delete = AsyncMock()
+    context.session.commit = AsyncMock()
+
+    report = audit_utils.TrivyPublishedReport(
+        branch="main",
+        images=[],
+        image_count=0,
+        tag_count=3,
+        counts="",
+        scan_errors=2,
+    )
+    issue_check = module_utils.DashboardIssue("")
+    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
+
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        mock_cm = _make_worktree_mock(Path(tmpdirname))
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch.object(audit_utils, "trivy_published_images", new=AsyncMock(return_value=(report, []))),
+            patch(
+                "github_app_geo_project.module.audit.module_utils.add_output",
+                new=AsyncMock(),
+            ) as mock_add_output,
+        ):
+            short_message, success = await _process_trivy_published(
+                context,
+                issue_check,
+                intermediate_status,
+            )
+
+    assert success is False
+    assert short_message == ["0 images (3 tags), 2 scan error(s)"]
+    assert mock_add_output.await_count == 1
+    entry = intermediate_status.status.types["Trivy published images main"]
+    assert entry.status == "error"
+    assert [part.text for part in entry.summary_parts] == [
+        "0 images (3 tags)",
+        "2 scan error(s)",
+    ]
