@@ -188,12 +188,6 @@
                   "default": "critical",
                   "enum": ["low", "medium", "high", "critical"]
                 },
-                "ignore-unfixed": {
-                  "type": "boolean",
-                  "title": "Ignore unfixed",
-                  "description": "Do not report the vulnerabilities that have no fix yet",
-                  "default": false
-                },
                 "excluded-apps": {
                   "type": "array",
                   "title": "Excluded applications",

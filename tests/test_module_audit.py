@@ -21,7 +21,7 @@ import pytest
 import yaml
 from multi_repo_automation.editor import JSON5List
 
-from github_app_geo_project import module
+from github_app_geo_project import models, module
 from github_app_geo_project.module import utils as module_utils
 from github_app_geo_project.module.audit import (
     _PRIORITY_TRIVY_FILESYSTEM,
@@ -41,6 +41,7 @@ from github_app_geo_project.module.audit import (
     _process_trivy,
     _process_trivy_filesystem,
     _process_trivy_published,
+    _published_dashboard_counts,
     _published_per_version_summaries,
     _published_version_output_slug,
     _PublishedVersionSummary,
@@ -1650,10 +1651,13 @@ def test_get_transversal_dashboard_branch_grouping() -> None:
                 {
                     "label": "Published 1 image",
                     "summary": "",
-                    "summary_parts": [
-                        {"text": "1 critical", "css_class": "audit-severity-critical"},
-                    ],
-                    "vulnerabilities": None,
+                    "summary_parts": [],
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "1 critical", "css_class": "audit-severity-critical audit-muted"},
+                        ],
+                    },
                     "status": "success",
                 },
             ],
@@ -1664,11 +1668,14 @@ def test_get_transversal_dashboard_branch_grouping() -> None:
                 {
                     "label": "Published 1 image",
                     "summary": "",
-                    "summary_parts": [
-                        {"text": "2 high", "css_class": "audit-severity-high"},
-                        {"text": "3 medium", "css_class": "audit-severity-medium"},
-                    ],
-                    "vulnerabilities": None,
+                    "summary_parts": [],
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "2 high", "css_class": "audit-severity-high audit-muted"},
+                            {"text": "3 medium", "css_class": "audit-severity-medium audit-muted"},
+                        ],
+                    },
                     "status": "success",
                 },
                 {
@@ -1676,9 +1683,13 @@ def test_get_transversal_dashboard_branch_grouping() -> None:
                     "summary": "",
                     "summary_parts": [
                         {"text": "1 image", "css_class": ""},
-                        {"text": "4 low", "css_class": "audit-severity-low"},
                     ],
-                    "vulnerabilities": None,
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "4 low", "css_class": "audit-severity-low audit-muted"},
+                        ],
+                    },
                     "status": "success",
                 },
             ],
@@ -1881,10 +1892,13 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                 {
                     "name": "Published 1 image",
                     "summary": "",
-                    "summary_parts": [
-                        {"text": "1 critical", "css_class": "audit-severity-critical"},
-                    ],
-                    "vulnerabilities": None,
+                    "summary_parts": [],
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "1 critical", "css_class": "audit-severity-critical audit-muted"},
+                        ],
+                    },
                     "status": "success",
                     "logs_url": "https://example.com/logs/published",
                     "output_url": "https://example.com/output/published--1.2",
@@ -1921,7 +1935,9 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                 {
                     "name": "Published 1 image",
                     "summary": "",
-                    "summary_parts": [],
+                    "summary_parts": [
+                        {"text": "no vulnerabilities", "css_class": "audit-severity-none"},
+                    ],
                     "vulnerabilities": None,
                     "status": "success",
                     "logs_url": "https://example.com/logs/published",
@@ -1934,9 +1950,13 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                     "summary": "",
                     "summary_parts": [
                         {"text": "1 image", "css_class": ""},
-                        {"text": "2 high", "css_class": "audit-severity-high"},
                     ],
-                    "vulnerabilities": None,
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "2 high", "css_class": "audit-severity-high audit-muted"},
+                        ],
+                    },
                     "status": "success",
                     "logs_url": "https://example.com/logs/published",
                     # The floating images are displayed on the aggregate page
@@ -2026,6 +2046,41 @@ async def test_get_transversal_dashboard_repository_filter_legacy_published() ->
         branch["name"]: [entry["name"] for entry in branch["types"]] for branch in output.data["branches"]
     }
     assert branch_types == {"main": ["Trivy published images main"]}
+
+
+@pytest.mark.asyncio
+async def test_get_transversal_dashboard_repository_filter_failed_version() -> None:
+    """A failed version line of the repository-filtered view keeps the error status."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy published images main": _TransversalStatusTool(
+                            name="Trivy published images main",
+                            summary="0 images (1 tags), 1 scan error(s)",
+                            status="error",
+                            published_per_version={
+                                "1.0": _PublishedVersionSummary(image_count=0, scan_errors=1, status="error")
+                            },
+                            published_shared=_PublishedVersionSummary(image_count=0, scan_errors=1),
+                        )
+                    }
+                )
+            },
+        ),
+        params={"repository": "owner/repo"},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+
+    branches = {branch["name"]: branch["types"] for branch in output.data["branches"]}
+    assert branches["1.0"][0]["name"] == "Published 0 images"
+    assert branches["1.0"][0]["status"] == "error"
+    # The floating tags row has no status of its own: it inherits the aggregate error one
+    floating = next(entry for entry in branches["main"] if entry["name"] == "floating tags")
+    assert floating["status"] == "error"
 
 
 @pytest.mark.asyncio
@@ -2597,8 +2652,51 @@ async def test_dashboard_renders_per_version_published_rows() -> None:
     assert "code:" in html
     assert "Published 1 image:" in html
     assert '<span class="audit-severity-critical">5 critical vulnerabilities</span>' in html
+    # The per-version counts are rendered in the fixable/all groups, the total one dimmed
+    assert "vulnerabilities:" in html
+    assert '<span class="audit-severity-critical audit-muted">1 critical</span>' in html
+    assert '<span class="audit-severity-medium audit-muted">3 medium</span>' in html
+
+
+@pytest.mark.asyncio
+async def test_dashboard_renders_images_line_with_fixable_counts() -> None:
+    """The ArgoCD images line renders the fixable/all groups and the neutral parts after."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy images main": _TransversalStatusTool(
+                            name="Trivy images main",
+                            summary="2 applications, 3 images, fixable: 1 critical; all: 26 critical",
+                            summary_parts=[
+                                _TransversalStatusPart(text="2 applications"),
+                                _TransversalStatusPart(text="3 images"),
+                            ],
+                            vulnerabilities=_TransversalStatusVulnerabilities(
+                                fixable={"critical": 1},
+                                total={"critical": 26},
+                            ),
+                            status="success",
+                        ),
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+    html = await render_template(output.renderer, output.data, nonce="the-nonce")
+
+    assert "ArgoCD images:" in html
+    assert "fixable:" in html
+    assert "all:" in html
     assert '<span class="audit-severity-critical">1 critical</span>' in html
-    assert '<span class="audit-severity-medium">3 medium</span>' in html
+    assert '<span class="audit-severity-critical audit-muted">26 critical</span>' in html
+    assert "2 applications" in html
+    assert "3 images" in html
 
 
 @pytest.mark.asyncio
@@ -2961,11 +3059,16 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     vulnerable_image = audit_utils.TrivyImage(
         image="ghcr.io/camptocamp/app:1.0",
         critical_count=1,
+        severity_counts={"critical": 1},
+        fixable_counts={"critical": 1},
+        counts="fixable: 1 critical; all: 1 critical",
         vulnerabilities=[vulnerability],
     )
     below_image = audit_utils.TrivyImage(
         image="ghcr.io/camptocamp/old:3.0",
         critical_count=0,
+        severity_counts={"high": 1},
+        counts="all: 1 high",
         below_threshold="1 high",
         below_threshold_count=1,
         below_threshold_vulnerabilities=[
@@ -2996,6 +3099,9 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
         ],
         image_count=3,
         critical_total=1,
+        severity_total={"critical": 1, "high": 1},
+        fixable_total={"critical": 1},
+        counts="fixable: 1 critical; all: 1 critical, 1 high",
         below_threshold_total=1,
         scan_errors=0,
     )
@@ -3025,7 +3131,7 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
             )
 
     assert success is True
-    assert short_message == ["2 applications, 3 images, 1 critical, 1 below the display threshold"]
+    assert short_message == ["2 applications, 3 images, fixable: 1 critical; all: 1 critical, 1 high"]
     mock_trivy_images.assert_awaited_once()
     call = mock_trivy_images.await_args
     assert call is not None
@@ -3043,6 +3149,7 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     assert detail_data.summary_output_name == "trivy-images-main"
     assert detail_data.applications == ["apps/int/demo/app", "apps/prod/demo/app"]
     assert detail_data.critical_count == 1
+    assert detail_data.counts == "fixable: 1 critical; all: 1 critical"
     assert detail_data.vulnerabilities[0].cve == "CVE-2026-0001"
     assert detail_data.below_threshold_vulnerabilities == []
 
@@ -3079,11 +3186,65 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     assert [part.text for part in entry.summary_parts] == [
         "2 applications",
         "3 images",
-        "1 critical",
-        "1 below the display threshold",
     ]
+    assert entry.vulnerabilities is not None
+    assert entry.vulnerabilities.fixable == {"critical": 1}
+    assert entry.vulnerabilities.total == {"critical": 1, "high": 1}
     assert entry.output_url == "https://example.com/output/camptocamp/argocd-gs-gmf-apps/trivy-images-main"
     assert entry.logs_url == "https://example.com/logs/99"
+
+
+@pytest.mark.asyncio
+async def test_process_trivy_all_failed_is_not_clean() -> None:
+    """When every image fails to scan, the entry does not claim `no vulnerabilities`."""
+    context = Mock()
+    context.module_event_data = _EventData(type="trivy", version="main")
+    context.module_config = {}
+    context.github_project = Mock()
+    context.github_project.owner = "camptocamp"
+    context.github_project.repository = "argocd-gs-gmf-apps"
+    context.github_project.token = "tok"
+    context.service_url = "https://example.com/"
+    context.job_id = 99
+    context.session = Mock()
+    context.session.execute = AsyncMock(return_value=Mock(scalars=Mock(return_value=[])))
+    context.session.delete = AsyncMock()
+    context.session.commit = AsyncMock()
+
+    report = audit_utils.TrivyReport(
+        branch="main",
+        applications=[
+            audit_utils.TrivyApplication(
+                application="apps/int/demo/app",
+                images=[audit_utils.TrivyImage(image="ghcr.io/camptocamp/app:1.0", scan_error="DENIED")],
+            )
+        ],
+        image_count=1,
+        scan_errors=1,
+    )
+    issue_check = module_utils.DashboardIssue("")
+    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        mock_cm = _make_worktree_mock(Path(tmpdirname))
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch.object(audit_utils, "trivy_images", new=AsyncMock(return_value=(report, []))),
+            patch("github_app_geo_project.module.audit.module_utils.add_output", new=AsyncMock()),
+        ):
+            short_message, success = await _process_trivy(context, issue_check, intermediate_status)
+
+    assert success is False
+    assert short_message == ["1 applications, 1 images, 1 scan error(s)"]
+    entry = intermediate_status.status.types["Trivy images main"]
+    assert entry.status == "error"
+    assert [part.text for part in entry.summary_parts] == [
+        "1 applications",
+        "1 images",
+        "1 scan error(s)",
+    ]
 
 
 def test_trivy_image_output_slug() -> None:
@@ -3189,11 +3350,12 @@ async def test_render_trivy_images_summary_template() -> None:
                         image="ghcr.io/camptocamp/app:1.0",
                         output_name="trivy-images-main--ghcr-io-camptocamp-app-1-0-abcd1234",
                         critical_count=1,
+                        counts="fixable: 1 critical; all: 1 critical",
                     ),
                     _TrivySummaryImage(image="ghcr.io/camptocamp/clean:2.0"),
                     _TrivySummaryImage(
                         image="ghcr.io/camptocamp/old:3.0",
-                        below_threshold="1 high, 71 medium, 24 low",
+                        counts="all: 1 high, 71 medium, 24 low",
                     ),
                     _TrivySummaryImage(
                         image="ghcr.io/camptocamp/internal@sha256:abcd",
@@ -3216,6 +3378,7 @@ async def test_render_trivy_images_summary_template() -> None:
         ],
         image_count=5,
         critical_total=3,
+        counts="fixable: 1 critical, 1 high; all: 3 critical, 1 high, 71 medium, 24 low",
         below_threshold_total=96,
         scan_errors=0,
     )
@@ -3239,8 +3402,10 @@ async def test_render_trivy_images_summary_template() -> None:
     # The image with only below-threshold vulnerabilities is not reported as clean
     assert "ghcr.io/camptocamp/old:3.0" in html
     assert "[no critical]" in html
-    assert "1 high, 71 medium, 24 low below the display threshold" in html
-    assert re.search(r"96 below the display\s+threshold", html)
+    normalized = re.sub(r"\s+", " ", html)
+    assert "all: 1 high, 71 medium, 24 low" in normalized
+    # The header lists the fixable/total severity counts
+    assert "fixable: 1 critical, 1 high; all: 3 critical, 1 high, 71 medium, 24 low" in normalized
     assert "audit-scan-skipped" in html
     assert "is not supported" in html
     assert "chart rendering failed" in html
@@ -3258,6 +3423,7 @@ async def test_render_trivy_image_detail_template() -> None:
         image="ghcr.io/camptocamp/app:1.0",
         applications=["apps/int/demo/app", "apps/prod/demo/app"],
         critical_count=2,
+        counts="fixable: 1 critical; all: 2 critical, 1 high",
         via_sbom=True,
         vulnerabilities=[
             audit_utils.TrivyVulnerability(
@@ -3294,6 +3460,7 @@ async def test_render_trivy_image_detail_template() -> None:
     assert "apps/int/demo/app" in html
     assert "apps/prod/demo/app" in html
     assert "[2 critical]" in html
+    assert "(fixable: 1 critical; all: 2 critical, 1 high)" in html
     assert "[via SBOM]" in html
     assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2026-0001">CVE-2026-0001</a>' in html
     assert "libssl@3.0.1" in html
@@ -3305,6 +3472,210 @@ async def test_render_trivy_image_detail_template() -> None:
     assert "1 high below the display threshold" in html
     assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2026-0003">CVE-2026-0003</a>' in html
     assert "zlib@1.2" in html
+
+
+@pytest.mark.asyncio
+async def test_render_trivy_images_template_legacy_stored_data() -> None:
+    """A summary stored before the fixable/all breakdown keeps its below-threshold rendering."""
+    legacy = {
+        "branch": "main",
+        "applications": [
+            {
+                "application": "apps/int/demo/app",
+                "images": [
+                    {
+                        "image": "ghcr.io/camptocamp/app:1.0",
+                        "output_name": "trivy-images-main--app-1-0-abcd1234",
+                        "critical_count": 1,
+                        "below_threshold": "1 high",
+                    },
+                    {
+                        "image": "ghcr.io/camptocamp/old:3.0",
+                        "output_name": "",
+                        "critical_count": 0,
+                        "below_threshold": "2 medium",
+                    },
+                ],
+            }
+        ],
+        "image_count": 2,
+        "critical_total": 1,
+        "below_threshold_total": 3,
+        "scan_errors": 0,
+    }
+    html = await render_template(
+        "github_app_geo_project:module/audit/images.html",
+        {"renderer_data": legacy},
+        nonce="test-nonce",
+    )
+    normalized = re.sub(r"\s+", " ", html)
+    assert "1 critical vulnerabilities, 3 below the display threshold" in normalized
+    assert "[1 critical]" in normalized
+    assert "(1 high below the display threshold)" in normalized
+    assert "[no critical]" in normalized
+    assert "(2 medium below the display threshold)" in normalized
+    assert "no vulnerabilities" not in normalized
+
+
+@pytest.mark.asyncio
+async def test_render_trivy_image_detail_template_legacy_stored_data() -> None:
+    """A detail page stored before the fixable/all breakdown keeps its below-threshold rendering."""
+    legacy = {
+        "branch": "main",
+        "summary_output_name": "trivy-images-main",
+        "image": "ghcr.io/camptocamp/old:3.0",
+        "applications": ["apps/int/demo/app"],
+        "critical_count": 0,
+        "below_threshold": "1 high",
+        "vulnerabilities": [],
+        "below_threshold_vulnerabilities": [],
+    }
+    html = await render_template(
+        "github_app_geo_project:module/audit/image.html",
+        {"renderer_data": legacy},
+        nonce="test-nonce",
+    )
+    normalized = re.sub(r"\s+", " ", html)
+    assert "[0 critical]" in normalized
+    assert "(1 high below the display threshold)" in normalized
+
+
+@pytest.mark.asyncio
+async def test_render_trivy_published_images_template_legacy_stored_data() -> None:
+    """A published report stored before the breakdown falls back to its stored counts and parts."""
+    legacy = {
+        "branch": "main",
+        "version": "1.0",
+        "summary_output_name": "trivy-published-main",
+        "images": [
+            {
+                "repository": "ghcr.io/camptocamp/img",
+                "digest": "sha256:d1",
+                "tags": ["1.0"],
+                "versions": ["1.0"],
+                "critical_count": 1,
+                "below_threshold": "1 high",
+                "vulnerabilities": [],
+                "below_threshold_vulnerabilities": [],
+            },
+        ],
+        "image_count": 1,
+        "tag_count": 1,
+        "critical_total": 1,
+        "below_threshold_total": 1,
+        "scan_errors": 0,
+        "versions": [
+            {
+                "name": "1.0",
+                "output_name": "trivy-published-main--1.0",
+                "image_count": 1,
+                "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+            }
+        ],
+    }
+    rendered = await render_template(
+        "github_app_geo_project:module/audit/published-images.html",
+        {"renderer_data": legacy},
+        nonce="test-nonce",
+    )
+    normalized = re.sub(r"\s+>", ">", " ".join(rendered.split()))
+    assert "1 critical vulnerabilities, 1 below the display threshold" in normalized
+    assert "[1 critical]" in normalized
+    assert "(1 high below the display threshold)" in normalized
+    assert '<span class="audit-severity-critical">1 critical</span>' in normalized
+    assert "no vulnerabilities" not in normalized
+
+
+@pytest.mark.asyncio
+async def test_render_trivy_images_template_all_failed_is_not_clean() -> None:
+    """A summary whose every image failed to scan does not claim `no vulnerabilities`."""
+    failed = {
+        "branch": "main",
+        "applications": [
+            {
+                "application": "apps/int/demo/app",
+                "images": [
+                    {
+                        "image": "ghcr.io/camptocamp/app:1.0",
+                        "output_name": "",
+                        "critical_count": 0,
+                        "counts": "",
+                        "scan_error": "DENIED",
+                        "skip_reason": "",
+                        "via_sbom": False,
+                        "collapsed": False,
+                    },
+                    {
+                        "image": "ghcr.io/camptocamp/other:2.0",
+                        "output_name": "",
+                        "critical_count": 0,
+                        "counts": "",
+                        "scan_error": "RATE_LIMITED",
+                        "skip_reason": "",
+                        "via_sbom": False,
+                        "collapsed": False,
+                    },
+                ],
+            }
+        ],
+        "image_count": 2,
+        "critical_total": 0,
+        "counts": "",
+        "below_threshold_total": 0,
+        "scan_errors": 2,
+    }
+    html = await render_template(
+        "github_app_geo_project:module/audit/images.html",
+        {"renderer_data": failed},
+        nonce="test-nonce",
+    )
+    normalized = re.sub(r"\s+", " ", html)
+    assert "1 applications, 2 distinct images, 2 scan error(s)" in normalized
+    assert "[DENIED]" in normalized
+    assert "[RATE_LIMITED]" in normalized
+    assert "no vulnerabilities" not in normalized
+
+
+@pytest.mark.asyncio
+async def test_render_trivy_published_images_template_all_failed_is_not_clean() -> None:
+    """A published report whose every image failed to scan does not claim `no vulnerabilities`."""
+    failed = {
+        "branch": "main",
+        "version": "1.0",
+        "summary_output_name": "trivy-published-main",
+        "images": [
+            {
+                "repository": "ghcr.io/camptocamp/img",
+                "digest": "sha256:d1",
+                "tags": ["1.0"],
+                "versions": ["1.0"],
+                "critical_count": 0,
+                "counts": "",
+                "scan_error": "DENIED",
+                "via_sbom": False,
+                "vulnerabilities": [],
+                "below_threshold_vulnerabilities": [],
+            },
+        ],
+        "image_count": 1,
+        "tag_count": 1,
+        "critical_total": 0,
+        "severity_total": {},
+        "fixable_total": {},
+        "counts": "",
+        "below_threshold_total": 0,
+        "scan_errors": 1,
+        "versions": [],
+    }
+    rendered = await render_template(
+        "github_app_geo_project:module/audit/published-images.html",
+        {"renderer_data": failed},
+        nonce="test-nonce",
+    )
+    normalized = re.sub(r"\s+>", ">", " ".join(rendered.split()))
+    assert "1 distinct images, 1 published tags, 1 scan error(s)" in normalized
+    assert "[DENIED]" in normalized
+    assert "no vulnerabilities" not in normalized
 
 
 def _dependency_vulnerability(
@@ -4074,6 +4445,16 @@ def test_format_vulnerability_counts() -> None:
     assert audit_utils.format_vulnerability_counts({}, {"medium": 3}) == "vulnerabilities: all: 3 medium"
 
 
+def test_format_image_severity_counts() -> None:
+    """The image counts summary lists the fixable group first and omits it when empty."""
+    assert audit_utils.format_image_severity_counts(
+        {"critical": 11, "high": 73, "medium": 47, "low": 3},
+        {"critical": 11, "high": 76, "medium": 55, "low": 6},
+    ) == ("fixable: 11 critical, 73 high, 47 medium, 3 low; all: 11 critical, 76 high, 55 medium, 6 low")
+    assert audit_utils.format_image_severity_counts({}, {"critical": 26}) == "all: 26 critical"
+    assert audit_utils.format_image_severity_counts({}, {}) == ""
+
+
 @pytest.mark.asyncio
 async def test_trivy_filesystem_auto_fix_disabled(tmp_path: Path) -> None:
     """With the automatic fixes disabled no file is touched and the vulnerabilities are reported."""
@@ -4757,7 +5138,7 @@ async def test_trivy_published_images_groups_tags_by_digest() -> None:
                 return None, "not-published"
             return "sha256:d1", ""
 
-        async def fake_scan(image, _severity, _ignore_unfixed, _env, _cwd):
+        async def fake_scan(image, _severity, _env, _cwd):
             digest = image.split("@", 1)[1]
             if digest == "sha256:d1":
                 return audit_utils.TrivyImage(
@@ -4830,6 +5211,8 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
                 tags=["1.0", "latest"],
                 versions=["1.0", "main"],
                 critical_count=1,
+                severity_counts={"critical": 1},
+                counts="all: 1 critical",
                 vulnerabilities=[
                     audit_utils.TrivyVulnerability(
                         cve="CVE-2026-0001",
@@ -4848,6 +5231,8 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
         image_count=2,
         tag_count=3,
         critical_total=1,
+        severity_total={"critical": 1},
+        counts="all: 1 critical",
         scan_errors=0,
     )
     issue_check = module_utils.DashboardIssue("")
@@ -4873,7 +5258,7 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
             )
 
     assert success is True
-    assert short_message == ["2 images (3 tags), 1 critical"]
+    assert short_message == ["2 images (3 tags), all: 1 critical"]
 
     # One detail page per version, then the aggregate page
     assert mock_add_output.await_count == 3
@@ -4889,6 +5274,7 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
     assert detail_data.image_count == 1
     assert detail_data.tag_count == 2
     assert detail_data.critical_total == 1
+    assert detail_data.counts == "all: 1 critical"
     assert detail_main.args[2] == "trivy-published-main--main"
 
     assert summary_call.args[2] == "trivy-published-main"
@@ -4901,13 +5287,15 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
             "name": "1.0",
             "output_name": "trivy-published-main--1.0",
             "image_count": 1,
-            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+            "counts": "all: 1 critical",
+            "scan_errors": 0,
         },
         {
             "name": "main",
             "output_name": "trivy-published-main--main",
             "image_count": 1,
-            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+            "counts": "all: 1 critical",
+            "scan_errors": 0,
         },
     ]
 
@@ -4919,7 +5307,10 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
     assert "Trivy published images main" in types
     entry = types["Trivy published images main"]
     assert entry.status == "success"
-    assert entry.output_url == "https://example.com/output/camptocamp/c2cgeoportal/trivy-published-main"
+    assert [part.text for part in entry.summary_parts] == ["2 images (3 tags)"]
+    assert entry.vulnerabilities is not None
+    assert entry.vulnerabilities.fixable == {}
+    assert entry.vulnerabilities.total == {"critical": 1}
     assert entry.published_shared is not None
     assert entry.published_shared.image_count == 1
     assert sorted(entry.published_per_version) == ["1.0", "main"]
@@ -4946,6 +5337,7 @@ def test_published_per_version_summaries() -> None:
                 versions=["1.0"],
                 critical_count=1,
                 severity_counts={"critical": 1, "high": 2},
+                fixable_counts={"high": 2},
             ),
             audit_utils.TrivyPublishedImage(
                 repository="ghcr.io/camptocamp/img",
@@ -4970,6 +5362,7 @@ def test_published_per_version_summaries() -> None:
     assert sorted(per_version) == ["1.0", "main"]
     assert per_version["1.0"].image_count == 1
     assert per_version["1.0"].severity_counts == {"critical": 1, "high": 2}
+    assert per_version["1.0"].fixable_counts == {"high": 2}
     assert per_version["1.0"].scan_errors == 0
     assert per_version["main"].image_count == 1
     assert per_version["main"].severity_counts == {"medium": 3}
@@ -4977,6 +5370,51 @@ def test_published_per_version_summaries() -> None:
     assert shared.image_count == 1
     assert shared.severity_counts == {}
     assert shared.scan_errors == 1
+    # The only image attributed to the floating summary failed: it is not a successful scan
+    assert per_version["1.0"].status == "success"
+    assert per_version["main"].status == "success"
+    assert shared.status == "error"
+
+
+def test_published_per_version_summaries_status() -> None:
+    """The version summary is in error only when nothing was scanned successfully for it."""
+    report = audit_utils.TrivyPublishedReport(
+        branch="main",
+        images=[
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="sha256:d1",
+                tags=["1.0"],
+                versions=["1.0"],
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="",
+                tags=["1.0"],
+                versions=["1.0"],
+                scan_error="Could not resolve the digest of the tag `1.0`: registry error 403",
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/other",
+                digest="",
+                tags=["2.0"],
+                versions=["2.0"],
+                scan_error="Could not resolve the digest of the tag `2.0`: registry error 403",
+            ),
+        ],
+        image_count=1,
+        tag_count=3,
+    )
+
+    per_version, shared = _published_per_version_summaries(report)
+
+    assert shared is None
+    assert per_version["1.0"].image_count == 1
+    assert per_version["1.0"].scan_errors == 1
+    assert per_version["1.0"].status == "success"
+    assert per_version["2.0"].image_count == 0
+    assert per_version["2.0"].scan_errors == 1
+    assert per_version["2.0"].status == "error"
 
 
 def test_published_per_version_summaries_empty() -> None:
@@ -4985,6 +5423,26 @@ def test_published_per_version_summaries_empty() -> None:
 
     assert per_version == {}
     assert shared is None
+
+
+def test_published_dashboard_counts() -> None:
+    """The dashboard counts split fixable/total; the clean label is only for a scanned-clean summary."""
+    parts, vulnerabilities = _published_dashboard_counts({"critical": 2}, {"critical": 1}, 0)
+    assert parts == []
+    assert vulnerabilities is not None
+    assert vulnerabilities["fixable"] == [{"text": "1 critical", "css_class": "audit-severity-critical"}]
+    assert vulnerabilities["total"] == [
+        {"text": "2 critical", "css_class": "audit-severity-critical audit-muted"}
+    ]
+
+    parts, vulnerabilities = _published_dashboard_counts({}, {}, 0)
+    assert vulnerabilities is None
+    assert parts == [{"text": "no vulnerabilities", "css_class": "audit-severity-none"}]
+
+    # A version whose every image failed to scan has no reported vulnerability yet is not clean
+    parts, vulnerabilities = _published_dashboard_counts({}, {}, 3)
+    assert vulnerabilities is None
+    assert parts == [{"text": "3 scan error(s)", "css_class": "audit-severity-high"}]
 
 
 @pytest.mark.asyncio
@@ -5028,6 +5486,9 @@ async def test_render_trivy_published_images_template() -> None:
                 tags=["1.0", "latest"],
                 versions=["1.0", "main"],
                 critical_count=1,
+                severity_counts={"critical": 1},
+                fixable_counts={"critical": 1},
+                counts="fixable: 1 critical; all: 1 critical",
                 vulnerabilities=[
                     audit_utils.TrivyVulnerability(
                         cve="CVE-2026-0001",
@@ -5044,6 +5505,9 @@ async def test_render_trivy_published_images_template() -> None:
                 tags=["7.6-gdal3.7"],
                 versions=["7.6-gdal3.7"],
                 critical_count=0,
+                severity_counts={"high": 1, "medium": 71, "low": 24},
+                fixable_counts={"high": 1},
+                counts="fixable: 1 high; all: 1 high, 71 medium, 24 low",
                 below_threshold="1 high, 71 medium, 24 low",
                 below_threshold_count=96,
                 below_threshold_vulnerabilities=[
@@ -5060,6 +5524,9 @@ async def test_render_trivy_published_images_template() -> None:
         image_count=2,
         tag_count=3,
         critical_total=1,
+        severity_total={"critical": 1, "high": 1, "medium": 71, "low": 24},
+        fixable_total={"critical": 1, "high": 1},
+        counts="fixable: 1 critical, 1 high; all: 1 critical, 1 high, 71 medium, 24 low",
         below_threshold_total=96,
         scan_errors=0,
     )
@@ -5068,6 +5535,7 @@ async def test_render_trivy_published_images_template() -> None:
         {"renderer_data": report.model_dump()},
         nonce="test-nonce",
     )
+    normalized = re.sub(r"\s+", " ", rendered)
     assert "ghcr.io/camptocamp/img" in rendered
     assert "<code>1.0</code>" in rendered
     assert "<code>latest</code>" in rendered
@@ -5075,10 +5543,12 @@ async def test_render_trivy_published_images_template() -> None:
     assert "libssl@3.0.1" in rendered
     assert "Fixed in: 3.0.2" in rendered
     assert "below the display threshold" in rendered
-    # The below-threshold-only image is not reported as clean
+    # The header lists the fixable/total severity counts
+    assert "fixable: 1 critical, 1 high; all: 1 critical, 1 high, 71 medium, 24 low" in normalized
+    # The below-threshold vulnerabilities of the clean-from-threshold image are detailed
     assert "[no critical]" in rendered
+    assert "(fixable: 1 high; all: 1 high, 71 medium, 24 low)" in normalized
     assert "1 high, 71 medium, 24 low below the display threshold" in rendered
-    assert "96 below the display threshold" in rendered
     # The below-threshold vulnerabilities are listed in a collapsed section
     assert "<details>" in rendered
     assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2026-0031">CVE-2026-0031</a>' in rendered
@@ -5157,13 +5627,15 @@ async def test_render_trivy_published_images_aggregate_sections() -> None:
             "name": "1.0",
             "output_name": "trivy-published-main--1.0",
             "image_count": 1,
-            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+            "counts": "all: 1 critical",
+            "scan_errors": 0,
         },
         {
             "name": "main",
             "output_name": "trivy-published-main--main",
             "image_count": 1,
-            "summary_parts": [],
+            "counts": "",
+            "scan_errors": 0,
         },
     ]
     rendered = await render_template(
@@ -5174,10 +5646,7 @@ async def test_render_trivy_published_images_aggregate_sections() -> None:
     # The Prettier wrapping of the attributes is removed for the markup assertions
     normalized = re.sub(r"\s+>", ">", " ".join(rendered.split()))
     assert "Published versions" in rendered
-    assert (
-        '<a href="trivy-published-main--1.0"><code>1.0</code></a>: 1 image, '
-        '<span class="audit-severity-critical">1 critical</span>' in normalized
-    )
+    assert '<a href="trivy-published-main--1.0"><code>1.0</code></a>: 1 image, all: 1 critical' in normalized
     assert '<a href="trivy-published-main--main"><code>main</code></a>: 1 image' in normalized
     assert "Images reached only through floating tags" in rendered
     assert "ghcr.io/camptocamp/floating" in rendered
@@ -5262,7 +5731,7 @@ async def test_scan_image_uses_the_sbom_when_attested() -> None:
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         result = await audit_utils.scan_image(
-            "ghcr.io/camptocamp/img@sha256:d1", "critical", False, {}, anyio.Path(".")
+            "ghcr.io/camptocamp/img@sha256:d1", "critical", {}, anyio.Path(".")
         )
 
     assert commands[1][:2] == ["trivy", "sbom"]
@@ -5284,7 +5753,7 @@ async def test_scan_image_falls_back_to_the_image() -> None:
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         result = await audit_utils.scan_image(
-            "docker.io/library/postgres:17", "critical", True, {}, anyio.Path(".")
+            "docker.io/library/postgres:17", "critical", {}, anyio.Path(".")
         )
 
     assert commands == [
@@ -5294,7 +5763,6 @@ async def test_scan_image_falls_back_to_the_image() -> None:
             "--format=json",
             "--severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN",
             "--exit-code=0",
-            "--ignore-unfixed",
             "docker.io/library/postgres:17",
         ]
     ]
@@ -5316,6 +5784,7 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
                             "VulnerabilityID": "CVE-2026-0002",
                             "PkgName": "curl",
                             "InstalledVersion": "7.88",
+                            "FixedVersion": "8.0.0",
                             "Severity": "HIGH",
                             "References": ["https://curl.se/docs/CVE-2026-0002.html"],
                         },
@@ -5323,6 +5792,7 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
                             "VulnerabilityID": "CVE-2026-0001",
                             "PkgName": "libssl",
                             "InstalledVersion": "3.0.1",
+                            "FixedVersion": "3.0.2",
                             "Severity": "CRITICAL",
                         },
                         {
@@ -5347,7 +5817,7 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         result = await audit_utils.scan_image(
-            "docker.io/library/postgres:17", "critical", False, {}, anyio.Path(".")
+            "docker.io/library/postgres:17", "critical", {}, anyio.Path(".")
         )
 
     assert commands[0] == [
@@ -5359,6 +5829,9 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
         "docker.io/library/postgres:17",
     ]
     assert result.critical_count == 1
+    assert result.severity_counts == {"high": 1, "critical": 1, "medium": 1}
+    assert result.fixable_counts == {"high": 1, "critical": 1}
+    assert result.counts == "fixable: 1 critical, 1 high; all: 1 critical, 1 high, 1 medium"
     assert result.below_threshold == "1 high, 1 medium"
     assert result.below_threshold_count == 2
     assert [vuln.cve for vuln in result.vulnerabilities] == ["CVE-2026-0001"]
@@ -5369,9 +5842,7 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
     assert not any(vuln.references for vuln in result.below_threshold_vulnerabilities)
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
-        result = await audit_utils.scan_image(
-            "docker.io/library/postgres:17", "medium", False, {}, anyio.Path(".")
-        )
+        result = await audit_utils.scan_image("docker.io/library/postgres:17", "medium", {}, anyio.Path("."))
 
     assert commands[1] == [
         "trivy",
@@ -5411,7 +5882,7 @@ async def test_scan_image_skips_unsupported_registry() -> None:
     mock_run = AsyncMock()
     with patch.object(module_utils, "run_timeout", mock_run):
         result = await audit_utils.scan_image(
-            "camptocamp.azurecr.io/gs/img:1", "critical", False, {}, anyio.Path(".")
+            "camptocamp.azurecr.io/gs/img:1", "critical", {}, anyio.Path(".")
         )
     mock_run.assert_not_awaited()
     assert result.scan_error == ""
@@ -5438,7 +5909,7 @@ async def test_scan_image_reports_the_trivy_failure_reason() -> None:
         return None, False, message
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
-        result = await audit_utils.scan_image(image, "critical", False, {}, anyio.Path("."))
+        result = await audit_utils.scan_image(image, "critical", {}, anyio.Path("."))
 
     assert result.scan_error == (
         f"Failed to scan the image `{image}`: image scan error: scan error: failed to initialize source: "
@@ -5457,9 +5928,7 @@ async def test_scan_image_reports_the_timeout() -> None:
         return None, False, message
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
-        result = await audit_utils.scan_image(
-            "docker.io/library/img:1", "critical", False, {}, anyio.Path(".")
-        )
+        result = await audit_utils.scan_image("docker.io/library/img:1", "critical", {}, anyio.Path("."))
 
     assert result.scan_error == "Failed to scan the image `docker.io/library/img:1`: timeout"
 
@@ -5474,9 +5943,7 @@ async def test_scan_image_failure_without_message() -> None:
         return None, False, None
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
-        result = await audit_utils.scan_image(
-            "docker.io/library/img:1", "critical", False, {}, anyio.Path(".")
-        )
+        result = await audit_utils.scan_image("docker.io/library/img:1", "critical", {}, anyio.Path("."))
 
     assert result.scan_error == "Failed to scan the image `docker.io/library/img:1`"
 
@@ -5642,7 +6109,7 @@ async def test_scan_image_serializes_the_image_pulls() -> None:
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         await asyncio.gather(
             *(
-                audit_utils.scan_image(f"docker.io/library/img{i}:1", "critical", False, {}, anyio.Path("."))
+                audit_utils.scan_image(f"docker.io/library/img{i}:1", "critical", {}, anyio.Path("."))
                 for i in range(4)
             )
         )
@@ -5829,3 +6296,316 @@ async def test_trivy_images_reports_the_inaccessible_images(
         assert "ghcr.io/camptocamp/private:1" not in command
         assert "ghcr.io/camptocamp/deleted:1" not in command
     assert any(command[-1] == "ghcr.io/camptocamp/public:1" for command in commands)
+
+
+@pytest.mark.asyncio
+async def test_trivy_images_render_failures_count_as_scan_errors(tmp_path: Path) -> None:
+    """Applications whose chart fails to render count as scan errors of the report."""
+
+    async def fake_application_images(cwd: anyio.Path, application: str) -> tuple[set[str], str]:
+        return set(), "Helm template failed"
+
+    with (
+        patch.object(audit_utils, "_TRIVY_CACHE_DIR", str(tmp_path / "trivy-cache")),
+        patch.object(
+            audit_utils,
+            "discover_applications",
+            new=AsyncMock(return_value=["apps/int/demo/app", "apps/int/demo/other"]),
+        ),
+        patch.object(
+            audit_utils,
+            "application_images",
+            new=AsyncMock(side_effect=fake_application_images),
+        ),
+        patch.object(audit_utils.module_utils, "run_timeout", new=AsyncMock()),
+    ):
+        report, _messages = await audit_utils.trivy_images("main", anyio.Path(tmp_path), {}, {}, "ghs_token")
+
+    assert report.image_count == 0
+    assert report.scan_errors == 2
+    assert report.counts == ""
+
+
+@pytest.mark.asyncio
+async def test_process_trivy_all_render_failed_is_not_clean() -> None:
+    """When every chart fails to render, the entry does not claim `no vulnerabilities`."""
+    context = Mock()
+    context.module_event_data = _EventData(type="trivy", version="main")
+    context.module_config = {}
+    context.github_project = Mock()
+    context.github_project.owner = "camptocamp"
+    context.github_project.repository = "argocd-gs-gmf-apps"
+    context.github_project.token = "tok"
+    context.service_url = "https://example.com/"
+    context.job_id = 99
+    context.session = Mock()
+    context.session.execute = AsyncMock(return_value=Mock(scalars=Mock(return_value=[])))
+    context.session.delete = AsyncMock()
+    context.session.commit = AsyncMock()
+
+    report = audit_utils.TrivyReport(
+        branch="main",
+        applications=[
+            audit_utils.TrivyApplication(
+                application="apps/int/demo/app",
+                images=[audit_utils.TrivyImage(image="", scan_error="Helm template failed")],
+            )
+        ],
+        image_count=0,
+        scan_errors=1,
+    )
+    issue_check = module_utils.DashboardIssue("")
+    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        mock_cm = _make_worktree_mock(Path(tmpdirname))
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch.object(audit_utils, "trivy_images", new=AsyncMock(return_value=(report, []))),
+            patch("github_app_geo_project.module.audit.module_utils.add_output", new=AsyncMock()),
+        ):
+            short_message, success = await _process_trivy(context, issue_check, intermediate_status)
+
+    assert success is False
+    assert short_message == ["1 applications, 0 images, 1 scan error(s)"]
+    entry = intermediate_status.status.types["Trivy images main"]
+    assert entry.status == "error"
+    assert [part.text for part in entry.summary_parts] == [
+        "1 applications",
+        "0 images",
+        "1 scan error(s)",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_process_trivy_skipped_images_are_not_successful_scans() -> None:
+    """Skipped images (unsupported registry) do not count as scanned successfully for the status."""
+    context = Mock()
+    context.module_event_data = _EventData(type="trivy", version="main")
+    context.module_config = {}
+    context.github_project = Mock()
+    context.github_project.owner = "camptocamp"
+    context.github_project.repository = "argocd-gs-gmf-apps"
+    context.github_project.token = "tok"
+    context.service_url = "https://example.com/"
+    context.job_id = 99
+    context.session = Mock()
+    context.session.execute = AsyncMock(return_value=Mock(scalars=Mock(return_value=[])))
+    context.session.delete = AsyncMock()
+    context.session.commit = AsyncMock()
+
+    report = audit_utils.TrivyReport(
+        branch="main",
+        applications=[
+            audit_utils.TrivyApplication(
+                application="apps/int/demo/failed",
+                images=[audit_utils.TrivyImage(image="", scan_error="Helm template failed")],
+            ),
+            audit_utils.TrivyApplication(
+                application="apps/int/demo/skipped",
+                images=[
+                    audit_utils.TrivyImage(
+                        image="camptocamp.azurecr.io/gs/img:1",
+                        skip_reason=(
+                            "The registry `camptocamp.azurecr.io` is not supported, the image was not scanned"
+                        ),
+                    )
+                ],
+            ),
+        ],
+        image_count=1,
+        scan_errors=1,
+    )
+    issue_check = module_utils.DashboardIssue("")
+    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        mock_cm = _make_worktree_mock(Path(tmpdirname))
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch.object(audit_utils, "trivy_images", new=AsyncMock(return_value=(report, []))),
+            patch("github_app_geo_project.module.audit.module_utils.add_output", new=AsyncMock()),
+        ):
+            short_message, success = await _process_trivy(context, issue_check, intermediate_status)
+
+    assert success is False
+    assert short_message == ["2 applications, 1 images, 1 scan error(s)"]
+    entry = intermediate_status.status.types["Trivy images main"]
+    assert entry.status == "error"
+
+
+@pytest.mark.asyncio
+async def test_trivy_published_images_resolve_failures_count_as_scan_errors() -> None:
+    """Tags whose digest cannot be resolved count as scan errors of the report."""
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        root = Path(tmpdirname)
+        (root / ".github").mkdir()
+        (root / ".github" / "publish.yaml").write_text(
+            "docker:\n  images:\n    - name: camptocamp/img\n      tags: ['{version}', 'latest']\n",
+            encoding="utf-8",
+        )
+
+        with (
+            patch.object(audit_utils, "_TRIVY_CACHE_DIR", str(root / "trivy-cache")),
+            patch.object(
+                audit_utils,
+                "_resolve_tag_digest",
+                AsyncMock(return_value=(None, "registry error 403")),
+            ),
+            patch.object(audit_utils, "scan_image", new=AsyncMock()) as mock_scan,
+        ):
+            report, _messages = await audit_utils.trivy_published_images(
+                "main",
+                anyio.Path(root),
+                {},
+                {},
+                ["1.0", "2.0"],
+                "token",
+            )
+
+    assert report.image_count == 0
+    assert report.tag_count == 3
+    assert report.scan_errors == 3
+    assert report.counts == ""
+    mock_scan.assert_not_awaited()
+    # The failed references are reported with their versions, the floating ones without
+    failed = {(image.digest, tuple(image.tags), tuple(image.versions)) for image in report.images}
+    assert failed == {
+        ("", ("1.0",), ("1.0",)),
+        ("", ("2.0",), ("2.0",)),
+        ("", ("latest",), ()),
+    }
+    assert all(image.scan_error.startswith("Could not resolve the digest") for image in report.images)
+
+
+@pytest.mark.asyncio
+async def test_process_trivy_published_all_resolve_failed_is_not_clean() -> None:
+    """When every digest resolution fails, the entry does not claim `no vulnerabilities`."""
+    context = Mock()
+    context.module_event_data = _EventData(type="trivy-published", version="main", versions=["main", "1.0"])
+    context.module_config = {}
+    context.github_project = Mock()
+    context.github_project.owner = "camptocamp"
+    context.github_project.repository = "c2cgeoportal"
+    context.github_project.token = "tok"
+    context.service_url = "https://example.com/"
+    context.job_id = 77
+
+    stale_output = Mock()
+    stale_output.name = "trivy-published-main--gone"
+    context.session = Mock()
+    context.session.execute = AsyncMock(return_value=Mock(scalars=Mock(return_value=[stale_output])))
+    context.session.delete = AsyncMock()
+    context.session.commit = AsyncMock()
+
+    report = audit_utils.TrivyPublishedReport(
+        branch="main",
+        images=[
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="",
+                tags=["1.0"],
+                versions=["1.0"],
+                scan_error="Could not resolve the digest of the tag `1.0`: registry error 403",
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/other",
+                digest="",
+                tags=["main"],
+                versions=["main"],
+                scan_error="Could not resolve the digest of the tag `main`: registry error 403",
+            ),
+        ],
+        image_count=0,
+        tag_count=2,
+        counts="",
+        scan_errors=2,
+    )
+    issue_check = module_utils.DashboardIssue("")
+    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
+
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        mock_cm = _make_worktree_mock(Path(tmpdirname))
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch.object(audit_utils, "trivy_published_images", new=AsyncMock(return_value=(report, []))),
+            patch(
+                "github_app_geo_project.module.audit.module_utils.add_output",
+                new=AsyncMock(),
+            ) as mock_add_output,
+        ):
+            short_message, success = await _process_trivy_published(
+                context,
+                issue_check,
+                intermediate_status,
+            )
+
+    assert success is False
+    assert short_message == ["0 images (2 tags), 2 scan error(s)"]
+    # One detail page per version (with its own scan error), then the aggregate page
+    assert mock_add_output.await_count == 3
+    detail_1_0, detail_main, _summary_call = mock_add_output.await_args_list
+    assert detail_1_0.kwargs["status"] is models.OutputStatus.ERROR
+    assert detail_1_0.kwargs["renderer_data"].scan_errors == 1
+    assert detail_1_0.kwargs["renderer_data"].image_count == 0
+    assert detail_main.kwargs["renderer_data"].scan_errors == 1
+    entry = intermediate_status.status.types["Trivy published images main"]
+    assert entry.status == "error"
+    assert [part.text for part in entry.summary_parts] == [
+        "0 images (2 tags)",
+        "2 scan error(s)",
+    ]
+    # The failed resolutions are attributed to their versions on the per-version summaries
+    assert {
+        version: (summary.image_count, summary.scan_errors, summary.status)
+        for version, summary in entry.published_per_version.items()
+    } == {"1.0": (0, 1, "error"), "main": (0, 1, "error")}
+
+
+@pytest.mark.asyncio
+async def test_dashboard_renders_failed_version_published_rows() -> None:
+    """A version whose scan failed keeps the `[Error]` marker on its own dashboard row."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy published images main": _TransversalStatusTool(
+                            name="Trivy published images main",
+                            summary="0 images (2 tags), 2 scan error(s)",
+                            status="error",
+                            published_per_version={
+                                "1.0": _PublishedVersionSummary(
+                                    image_count=0,
+                                    scan_errors=1,
+                                    status="error",
+                                ),
+                                # Legacy entries stored without a status inherit the aggregate one
+                                "2.0": _PublishedVersionSummary(image_count=0, scan_errors=1),
+                            },
+                        ),
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+    html = await render_template(output.renderer, output.data, nonce="the-nonce")
+    normalized = re.sub(r"\s+", " ", html)
+
+    assert "<strong>1.0</strong>" in normalized
+    assert "<strong>2.0</strong>" in normalized
+    # Both rows are in error: the one with its own status, the legacy one by inheritance
+    assert normalized.count("Published 0 images:") == 2
+    assert normalized.count('<span class="text-danger">[Error]</span>') == 2
+    assert "no vulnerabilities" not in normalized

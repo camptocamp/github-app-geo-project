@@ -55,6 +55,14 @@
         <!---->
         {% endfor %}
         <!---->
+        {% if row['summary_parts'] %}, {% endif %}
+        <!---->
+        {% for part in row['summary_parts'] %}
+        <!---->
+        <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+        <!---->
+        {% endfor %}
+        <!---->
         {% elif row['summary_parts'] %}:
         <!---->
         {% for part in row['summary_parts'] %}

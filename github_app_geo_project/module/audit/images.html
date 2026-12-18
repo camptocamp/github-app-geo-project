@@ -27,10 +27,11 @@
 <h2>{{ renderer_data['branch'] }}</h2>
 <p class="audit-image-count">
   {{ renderer_data['applications'] | length }} applications, {{ renderer_data['image_count'] }} distinct
-  images, {{ renderer_data['critical_total'] }} critical vulnerabilities{% if
-  renderer_data['below_threshold_total'] %}, {{ renderer_data['below_threshold_total'] }} below the display
-  threshold{% endif %}{% if renderer_data['scan_errors'] %}, {{ renderer_data['scan_errors'] }} scan
-  error(s){% endif %}
+  images{% if renderer_data['counts'] %}, {{ renderer_data['counts'] }}{% elif renderer_data['critical_total']
+  or renderer_data['below_threshold_total'] %}, {{ renderer_data['critical_total'] }} critical
+  vulnerabilities{% if renderer_data['below_threshold_total'] %}, {{ renderer_data['below_threshold_total'] }}
+  below the display threshold{% endif %}{% elif not renderer_data['scan_errors'] %}, no vulnerabilities{%
+  endif %}{% if renderer_data['scan_errors'] %}, {{ renderer_data['scan_errors'] }} scan error(s){% endif %}
 </p>
 <!---->
 {% if not renderer_data['applications'] %}
@@ -68,17 +69,22 @@
     <small class="audit-collapsed">[collapsed]</small>
     {% endif %}
     <!---->
-    {% if image['below_threshold'] %}
+    {% if image['counts'] %}
+    <small class="audit-image-count">({{ image['counts'] }})</small>
+    {% elif image['below_threshold'] %}
     <small class="audit-image-count">({{ image['below_threshold'] }} below the display threshold)</small>
     {% endif %}
     <!---->
     {% elif image['image'] %}
     <!---->
-    {% if image['below_threshold'] %}
+    {% if image['counts'] or image['below_threshold'] %}
     <span class="audit-no-vulnerability">[no critical]</span>
     <!---->
-    <small class="audit-image-count">({{ image['below_threshold'] }} below the display threshold)</small>
+    {% if image['counts'] %}
+    <small class="audit-image-count">({{ image['counts'] }})</small>
     {% else %}
+    <small class="audit-image-count">({{ image['below_threshold'] }} below the display threshold)</small>
+    {% endif %} {% else %}
     <span class="audit-no-vulnerability">[no vulnerability]</span>
     {% endif %} {% endif %}
   </li>

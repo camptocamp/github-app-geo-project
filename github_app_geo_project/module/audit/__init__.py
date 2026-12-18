@@ -112,8 +112,13 @@ class _PublishedVersionSummary(BaseModel):
     """Number of distinct image digests published by this version."""
     severity_counts: dict[str, int] = {}
     """Number of vulnerabilities by lowercase severity across the images of this version."""
+    fixable_counts: dict[str, int] = {}
+    """Number of vulnerabilities with a known fix, by lowercase severity, across the images of this version."""
     scan_errors: int = 0
     """Number of images of this version that could not be scanned or resolved."""
+    status: str = ""
+    """`success`/`error` of this version on the scan, empty on stored entries from before
+    this field, in which case the dashboard row inherits the aggregate entry status."""
     output_url: str | None = None
     """URL of the `trivy-published-<branch>--<version>` detail page, empty on legacy entries."""
 
@@ -1062,8 +1067,8 @@ class _TrivySummaryImage(BaseModel):
     """Name of the detail output page, empty when the image has no vulnerability at all."""
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
-    below_threshold: str = ""
-    """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
+    counts: str = ""
+    """The `fixable: …; all: …` summary of the severity counts, empty when the scan is clean."""
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     skip_reason: str = ""
@@ -1092,6 +1097,8 @@ class _TrivyImagesSummary(BaseModel):
     """Number of distinct images scanned (an image used by several applications is counted once)."""
     critical_total: int = 0
     """Total number of reported vulnerabilities across the distinct scanned images."""
+    counts: str = ""
+    """The `fixable: …; all: …` summary of the total severity counts, empty when the scan is clean."""
     below_threshold_total: int = 0
     """Total number of vulnerabilities below the display threshold across the distinct scanned images."""
     scan_errors: int = 0
@@ -1110,6 +1117,8 @@ class _TrivyImageDetail(BaseModel):
     """The ArgoCD application directories that reference this image."""
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
+    counts: str = ""
+    """The `fixable: …; all: …` summary of the severity counts, empty when the scan is clean."""
     vulnerabilities: list[audit_utils.TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
     below_threshold: str = ""
@@ -1178,9 +1187,20 @@ async def _process_trivy(
         for message in messages:
             _LOGGER.info(message)
 
-    # An image that could not be scanned is an error of the scan itself, not a vulnerability:
-    # the job is in error only when every scanned image failed to scan.
-    fatal = report.scan_errors > 0 and report.scan_errors >= report.image_count
+    # An image that could not be scanned, a chart that failed to render, are errors of the scan
+    # itself, not vulnerabilities: the job is in error only when nothing was scanned successfully
+    # (every discovered image failed, or no image could be discovered at all). Images of the
+    # unsupported registries are skipped, not scanned: they are not a success either.
+    scanned_images = {
+        image.image
+        for app in report.applications
+        for image in app.images
+        if image.image and not image.skip_reason
+    }
+    failed_images = {
+        image.image for app in report.applications for image in app.images if image.image and image.scan_error
+    }
+    fatal = report.scan_errors > 0 and scanned_images == failed_images
     success = not fatal
 
     # One detail page per distinct image that has a reported vulnerability, below the display
@@ -1220,6 +1240,7 @@ async def _process_trivy(
                 image=image_reference,
                 applications=sorted(applications),
                 critical_count=scanned.critical_count,
+                counts=scanned.counts,
                 vulnerabilities=scanned.vulnerabilities,
                 below_threshold=scanned.below_threshold,
                 below_threshold_vulnerabilities=scanned.below_threshold_vulnerabilities,
@@ -1253,7 +1274,7 @@ async def _process_trivy(
                         if image.image in detailed_images
                         else "",
                         critical_count=image.critical_count,
-                        below_threshold=image.below_threshold,
+                        counts=image.counts,
                         scan_error=image.scan_error,
                         skip_reason=image.skip_reason,
                         via_sbom=image.via_sbom,
@@ -1266,6 +1287,7 @@ async def _process_trivy(
         ],
         image_count=report.image_count,
         critical_total=report.critical_total,
+        counts=report.counts,
         below_threshold_total=report.below_threshold_total,
         scan_errors=report.scan_errors,
     )
@@ -1278,24 +1300,19 @@ async def _process_trivy(
         renderer_data=summary_data,
     )
 
-    summary = f"{len(report.applications)} applications, {report.image_count} images, {report.critical_total} critical"
-    if report.below_threshold_total:
-        summary += f", {report.below_threshold_total} below the display threshold"
+    summary = f"{len(report.applications)} applications, {report.image_count} images"
+    # A scan whose every image failed to scan has no reported vulnerability yet is not clean
+    if report.counts or not report.scan_errors:
+        summary += f", {report.counts or 'no vulnerabilities'}"
     if report.scan_errors:
         summary += f", {report.scan_errors} scan error(s)"
     short_message = [summary]
     summary_parts = [
         _TransversalStatusPart(text=f"{len(report.applications)} applications"),
         _TransversalStatusPart(text=f"{report.image_count} images"),
-        _TransversalStatusPart(
-            text=f"{report.critical_total} critical",
-            severity="critical" if report.critical_total else "",
-        ),
     ]
-    if report.below_threshold_total:
-        summary_parts.append(
-            _TransversalStatusPart(text=f"{report.below_threshold_total} below the display threshold")
-        )
+    if not report.severity_total and not report.scan_errors:
+        summary_parts.append(_TransversalStatusPart(text="no vulnerabilities", severity="none"))
     if report.scan_errors:
         summary_parts.append(
             _TransversalStatusPart(text=f"{report.scan_errors} scan error(s)", severity="high")
@@ -1306,6 +1323,11 @@ async def _process_trivy(
         name=key,
         summary=summary,
         summary_parts=summary_parts,
+        vulnerabilities=(
+            _TransversalStatusVulnerabilities(fixable=report.fixable_total, total=report.severity_total)
+            if report.severity_total
+            else None
+        ),
         status="success" if success else "error",
         logs_url=logs_url,
         output_url=output_url,
@@ -1321,10 +1343,14 @@ def _published_per_version_summaries(
     Split the published images scan into a summary per version and the floating-only images.
 
     An image published for several versions is counted in each of them; an image only reached
-    through floating tags (attributed to no version) is counted in the shared summary.
+    through floating tags (attributed to no version) is counted in the shared summary. A tag
+    whose digest failed to resolve (an empty-digest image) carries no version, or one version,
+    or several: it counts as a scan error of its targets, not as an image.
     """
     per_version: dict[str, _PublishedVersionSummary] = {}
     shared = _PublishedVersionSummary()
+    # Number of images and references attributed to each summary, keyed by identity
+    attempts: dict[int, int] = {}
     for image in report.images:
         targets = [per_version.setdefault(version, _PublishedVersionSummary()) for version in image.versions]
         if not targets:
@@ -1332,33 +1358,53 @@ def _published_per_version_summaries(
         # Legacy scan results (and test fixtures) may carry only the threshold-filtered count.
         counts = image.severity_counts or ({"critical": image.critical_count} if image.critical_count else {})
         for target in targets:
-            target.image_count += 1
+            attempts[id(target)] = attempts.get(id(target), 0) + 1
+            if image.digest:
+                target.image_count += 1
             for severity, count in counts.items():
                 target.severity_counts[severity] = target.severity_counts.get(severity, 0) + count
+            for severity, count in image.fixable_counts.items():
+                target.fixable_counts[severity] = target.fixable_counts.get(severity, 0) + count
             if image.scan_error:
                 target.scan_errors += 1
-    return per_version, shared if shared.image_count else None
+    # The row of a version is in error when nothing was scanned successfully for it: every image
+    # or reference attributed to it failed to scan or to resolve
+    for summary in [*per_version.values(), shared]:
+        attempted = attempts.get(id(summary), 0)
+        if attempted:
+            summary.status = "error" if attempted == summary.scan_errors else "success"
+    has_shared = bool(shared.image_count or shared.scan_errors)
+    return per_version, shared if has_shared else None
 
 
-def _published_severity_parts(
+def _published_dashboard_counts(
     severity_counts: dict[str, int],
+    fixable_counts: dict[str, int],
     scan_errors: int,
-) -> list[_DashboardSummaryPart]:
-    """Build the severity-colored dashboard parts of a published images summary."""
-    parts = [
-        _DashboardSummaryPart(
-            text=f"{count} {severity}",
-            css_class=_SUMMARY_CLASSES.get(severity, ""),
+) -> tuple[list[_DashboardSummaryPart], _DashboardVulnerabilities | None]:
+    """
+    Build the dashboard parts and the fixable/total counts of a published images summary.
+
+    When vulnerabilities are reported, the counts are carried by the `vulnerabilities` structure
+    (like the code audit lines) and the parts keep only the scan errors; when the summary is
+    clean, the parts carry the `no vulnerabilities` text, but not when the scan failed: a version
+    whose every image failed to scan has no reported vulnerability yet is not clean.
+    """
+    vulnerabilities = (
+        _dashboard_vulnerabilities(
+            _TransversalStatusVulnerabilities(fixable=fixable_counts, total=severity_counts)
         )
-        for severity, count in audit_utils.sorted_severity_counts(
-            {severity: count for severity, count in severity_counts.items() if count}
-        )
-    ]
+        if severity_counts
+        else None
+    )
+    parts: list[_DashboardSummaryPart] = []
+    if not severity_counts and not scan_errors:
+        parts.append(_DashboardSummaryPart(text="no vulnerabilities", css_class="audit-severity-none"))
     if scan_errors:
         parts.append(
             _DashboardSummaryPart(text=f"{scan_errors} scan error(s)", css_class="audit-severity-high")
         )
-    return parts
+    return parts, vulnerabilities
 
 
 def _published_version_output_slug(version: str) -> str:
@@ -1376,8 +1422,10 @@ class _PublishedVersionLink(TypedDict):
     output_name: str
     """Name of the `trivy-published-<branch>--<version>` detail output page."""
     image_count: int
-    summary_parts: list[_DashboardSummaryPart]
-    """The severity-colored vulnerability counts and scan errors of the version."""
+    counts: str
+    """The `fixable: …; all: …` summary of the version severity counts, empty when the version is clean."""
+    scan_errors: int
+    """Number of images of the version that could not be scanned or resolved."""
 
 
 async def _process_trivy_published(
@@ -1434,9 +1482,11 @@ async def _process_trivy_published(
         for message in messages:
             _LOGGER.info(message)
 
-    # An image that could not be scanned is an error of the scan itself, not a vulnerability:
-    # the job is in error only when every scanned image failed to scan.
-    fatal = 0 < report.image_count <= report.scan_errors
+    # An image that could not be scanned, and a tag whose digest could not be resolved, are
+    # errors of the scan itself, not vulnerabilities: the job is in error when nothing was
+    # scanned successfully, every scanned image failed or no tag resolved at all.
+    failed_scanned = sum(1 for image in report.images if image.digest and image.scan_error)
+    fatal = report.scan_errors > 0 and report.image_count == failed_scanned
     success = not fatal
 
     per_version, shared = _published_per_version_summaries(report)
@@ -1452,6 +1502,10 @@ async def _process_trivy_published(
     for version, version_summary in sorted(per_version.items()):
         version_images = images_by_version.get(version, [])
         version_scan_errors = sum(1 for image in version_images if image.scan_error)
+        version_counts = audit_utils.format_image_severity_counts(
+            version_summary.fixable_counts,
+            version_summary.severity_counts,
+        )
         detail_name = f"{output_name}--{_published_version_output_slug(version)}"
         detail_names.add(detail_name)
         await module_utils.add_output(
@@ -1467,9 +1521,12 @@ async def _process_trivy_published(
                 version=version,
                 summary_output_name=output_name,
                 images=version_images,
-                image_count=len(version_images),
+                image_count=sum(1 for image in version_images if image.digest),
                 tag_count=sum(len(image.tags) for image in version_images),
                 critical_total=sum(image.critical_count for image in version_images),
+                severity_total=version_summary.severity_counts,
+                fixable_total=version_summary.fixable_counts,
+                counts=version_counts,
                 below_threshold_total=sum(image.below_threshold_count for image in version_images),
                 scan_errors=version_scan_errors,
             ),
@@ -1483,10 +1540,8 @@ async def _process_trivy_published(
                 name=version,
                 output_name=detail_name,
                 image_count=version_summary.image_count,
-                summary_parts=_published_severity_parts(
-                    version_summary.severity_counts,
-                    version_summary.scan_errors,
-                ),
+                counts=version_counts,
+                scan_errors=version_summary.scan_errors,
             )
         )
 
@@ -1518,23 +1573,18 @@ async def _process_trivy_published(
         renderer_data=aggregate_data,
     )
 
-    summary = f"{report.image_count} images ({report.tag_count} tags), {report.critical_total} critical"
-    if report.below_threshold_total:
-        summary += f", {report.below_threshold_total} below the display threshold"
+    summary = f"{report.image_count} images ({report.tag_count} tags)"
+    # A scan whose every image failed to scan has no reported vulnerability yet is not clean
+    if report.counts or not report.scan_errors:
+        summary += f", {report.counts or 'no vulnerabilities'}"
     if report.scan_errors:
         summary += f", {report.scan_errors} scan error(s)"
     short_message = [summary]
     summary_parts = [
         _TransversalStatusPart(text=f"{report.image_count} images ({report.tag_count} tags)"),
-        _TransversalStatusPart(
-            text=f"{report.critical_total} critical",
-            severity="critical" if report.critical_total else "",
-        ),
     ]
-    if report.below_threshold_total:
-        summary_parts.append(
-            _TransversalStatusPart(text=f"{report.below_threshold_total} below the display threshold")
-        )
+    if not report.severity_total and not report.scan_errors:
+        summary_parts.append(_TransversalStatusPart(text="no vulnerabilities", severity="none"))
     if report.scan_errors:
         summary_parts.append(
             _TransversalStatusPart(text=f"{report.scan_errors} scan error(s)", severity="high")
@@ -1545,6 +1595,11 @@ async def _process_trivy_published(
         name=key,
         summary=summary,
         summary_parts=summary_parts,
+        vulnerabilities=(
+            _TransversalStatusVulnerabilities(fixable=report.fixable_total, total=report.severity_total)
+            if report.severity_total
+            else None
+        ),
         status="success" if success else "error",
         logs_url=logs_url,
         output_url=output_url,
@@ -2587,16 +2642,18 @@ class Audit(
                     # before the per-version summaries existed keep their single aggregate line.
                     for version, summary in sorted(type_data.published_per_version.items()):
                         plural = "" if summary.image_count == 1 else "s"
+                        parts, vulnerabilities = _published_dashboard_counts(
+                            summary.severity_counts,
+                            summary.fixable_counts,
+                            summary.scan_errors,
+                        )
                         branch_types.setdefault(version, []).append(
                             _DashboardTypeEntry(
                                 name=f"Published {summary.image_count} image{plural}",
                                 summary="",
-                                summary_parts=_published_severity_parts(
-                                    summary.severity_counts,
-                                    summary.scan_errors,
-                                ),
-                                vulnerabilities=None,
-                                status="success",
+                                summary_parts=parts,
+                                vulnerabilities=vulnerabilities,
+                                status=summary.status or type_data.status,
                                 # The per-version detail pages have no job of their own: the
                                 # images are all scanned by the `trivy-published (<branch>)` job
                                 logs_url=type_data.logs_url,
@@ -2607,6 +2664,11 @@ class Audit(
                     if type_data.published_shared is not None:
                         shared = type_data.published_shared
                         shared_plural = "" if shared.image_count == 1 else "s"
+                        parts, vulnerabilities = _published_dashboard_counts(
+                            shared.severity_counts,
+                            shared.fixable_counts,
+                            shared.scan_errors,
+                        )
                         branch_types[branch_name].append(
                             _DashboardTypeEntry(
                                 name="floating tags",
@@ -2616,13 +2678,10 @@ class Audit(
                                         text=f"{shared.image_count} image{shared_plural}",
                                         css_class="",
                                     ),
-                                    *_published_severity_parts(
-                                        shared.severity_counts,
-                                        shared.scan_errors,
-                                    ),
+                                    *parts,
                                 ],
-                                vulnerabilities=None,
-                                status="success",
+                                vulnerabilities=vulnerabilities,
+                                status=shared.status or type_data.status,
                                 logs_url=type_data.logs_url,
                                 # The floating-only images are displayed on the aggregate page
                                 output_url=type_data.output_url,
@@ -2698,21 +2757,28 @@ class Audit(
                 if type_data.published_per_version or type_data.published_shared is not None:
                     for version, summary in sorted(type_data.published_per_version.items()):
                         plural = "" if summary.image_count == 1 else "s"
+                        parts, vulnerabilities = _published_dashboard_counts(
+                            summary.severity_counts,
+                            summary.fixable_counts,
+                            summary.scan_errors,
+                        )
                         rows_by_branch.setdefault(version, []).append(
                             _DashboardBranchRow(
                                 label=f"Published {summary.image_count} image{plural}",
                                 summary="",
-                                summary_parts=_published_severity_parts(
-                                    summary.severity_counts,
-                                    summary.scan_errors,
-                                ),
-                                vulnerabilities=None,
-                                status="success",
+                                summary_parts=parts,
+                                vulnerabilities=vulnerabilities,
+                                status=summary.status or type_data.status,
                             )
                         )
                     if type_data.published_shared is not None:
                         shared = type_data.published_shared
                         shared_plural = "" if shared.image_count == 1 else "s"
+                        parts, vulnerabilities = _published_dashboard_counts(
+                            shared.severity_counts,
+                            shared.fixable_counts,
+                            shared.scan_errors,
+                        )
                         rows_by_branch.setdefault(branch_name, []).append(
                             _DashboardBranchRow(
                                 label="floating tags",
@@ -2722,13 +2788,10 @@ class Audit(
                                         text=f"{shared.image_count} image{shared_plural}",
                                         css_class="",
                                     ),
-                                    *_published_severity_parts(
-                                        shared.severity_counts,
-                                        shared.scan_errors,
-                                    ),
+                                    *parts,
                                 ],
-                                vulnerabilities=None,
-                                status="success",
+                                vulnerabilities=vulnerabilities,
+                                status=shared.status or type_data.status,
                             )
                         )
                 elif type_data.summary_parts or type_data.summary or type_data.status == "error":
@@ -2738,7 +2801,7 @@ class Audit(
                             label="Published images",
                             summary=type_data.summary,
                             summary_parts=parts_of(type_data),
-                            vulnerabilities=None,
+                            vulnerabilities=_dashboard_vulnerabilities(type_data.vulnerabilities),
                             status=type_data.status,
                         )
                     )
@@ -2751,7 +2814,7 @@ class Audit(
                             label="ArgoCD images",
                             summary=type_data.summary,
                             summary_parts=parts_of(type_data),
-                            vulnerabilities=None,
+                            vulnerabilities=_dashboard_vulnerabilities(type_data.vulnerabilities),
                             status=type_data.status,
                         )
                     )
