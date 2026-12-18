@@ -226,9 +226,11 @@ worker pods**:
 Every `trivy (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-images-<branch>` **summary** page, listing per application the
 container images it uses with, for each image, its count of vulnerabilities at or above
-`trivy.image.severity-threshold` (default `critical`); vulnerabilities below the threshold are counted
-and displayed per image (`N high, M medium, ...`). Each image with at least one vulnerability, at or
-below the threshold, gets a link to a **detail**
+`trivy.image.severity-threshold` (default `critical`) and the `fixable: …; all: …` breakdown of its
+vulnerabilities by severity, counting all the scanned severities: the vulnerabilities for which
+Trivy knows a fixed version, then all of them — for example `fixable: 1 critical, 73 high; all: 26
+critical, 499 high, 1094 medium, 861 low` —, the `fixable` group omitted when no vulnerability has
+a fix. Each image with at least one vulnerability, at or below the threshold, gets a link to a **detail**
 page `/output/<owner>/<repository>/trivy-images-<branch>--<image slug>` — the image reference
 lower-cased, non-alphanumeric characters replaced by `-`, suffixed with a short hash of the reference
 for uniqueness — listing its full vulnerabilities (CVE, package, installed version, fixed version,
@@ -236,9 +238,10 @@ title) and the applications that use it; the below-threshold ones are listed in 
 of the page, without their references (never displayed) to keep the page bounded. There is one detail page per distinct image, whatever the
 number of applications referencing it, so the page size no longer grows with the product of the
 applications and their vulnerabilities. The detail pages of the images that have no more
-vulnerability are removed at the end of each run. The transversal status gets a
-`Trivy images <branch>` entry summarizing the scan (`N applications, M images, K critical`, and, when
-any, `T below the display threshold`), displayed on the transversal dashboard overview.
+vulnerability are removed at the end of each run. The page headers list the same `fixable/all`
+breakdown across the distinct scanned images. The transversal status gets a
+`Trivy images <branch>` entry summarizing the scan (`N applications, M images, fixable: …; all: …`)
+with its fixable/total severity counts, displayed on the transversal dashboard overview.
 
 The images that are not accessible from the outside can be visually de-emphasized with
 `trivy.image.collapsed-images`, a list of `{application, image}` regex pairs: `application` is
@@ -286,16 +289,18 @@ on the default branch, when `audit.trivy.image.enabled` is set (default) and a
 
 Every `trivy-published (<branch>)` job creates or updates one page per published version,
 `/output/<owner>/<repository>/trivy-published-<branch>--<version>`, listing per scanned image its
-repository, digest, the equivalent tags and the supported versions that publish it, and the reported
-vulnerabilities at or above `trivy.image.severity-threshold` (the ones below the threshold are counted
+repository, digest, the equivalent tags and the supported versions that publish it, the reported
+vulnerabilities at or above `trivy.image.severity-threshold` and the same `fixable: …; all: …`
+breakdown of its severities as on the ArgoCD images pages (the ones below the threshold are counted
 and displayed, and listed in a collapsed section of the image block); an image published by several
 versions is displayed on each of their
 pages. The `/output/<owner>/<repository>/trivy-published-<branch>` aggregate page lists the versions
 with their counts and a link to each version page, and details the images reached only through
 floating tags. The transversal status gets a `Trivy published images <branch>` entry
-summarizing the scan (`N images (M tags), K critical`, and, when any, `T below the display threshold`),
-with an additional **per-version summary**: the number of distinct image digests, the vulnerability
-counts by severity, the scan errors and the URL of the version page, for every version publishing
+summarizing the scan (`N images (M tags), fixable: …; all: …`) with its fixable/total severity
+counts, with an additional **per-version summary**: the number of distinct image digests, the
+vulnerability counts by severity, the counts of the vulnerabilities with a known fix, the scan
+errors and the URL of the version page, for every version publishing
 images through a `{version}` tag pattern, and the same (without URL) for the images reached only
 through floating tags. The dashboard renders this per-version data as one `Published N images` line
 per version. The scan shares the
@@ -423,10 +428,13 @@ check under every branch, all colored per severity:
   has a fix. The default branch gets its `code` line too when a `SECURITY.md` is present;
 - `Published N images`: the published container images of that version, built from the per-version
   summary of the `Trivy published images <branch>` entry: the image count and, when any, the
-  vulnerability counts by severity and the scan errors; the images reached only through floating
-  tags are grouped on a `floating tags` line of the scanned branch;
-- `ArgoCD images`: the `Trivy images <branch>` entry, so that the ArgoCD deployment repositories
-  that have no `SECURITY.md` (and therefore no Trivy filesystem check) appear in the dashboard.
+  `vulnerabilities: fixable: …; all: …` counts by severity (the `all` group dimmed) and the scan
+  errors; the images reached only through floating tags are grouped on a `floating tags` line of the
+  scanned branch;
+- `ArgoCD images`: the `Trivy images <branch>` entry, displayed with the fixable/all vulnerability
+  counts like the `code` line, followed by the neutral application and image counts, so that the
+  ArgoCD deployment repositories that have no `SECURITY.md` (and therefore no Trivy filesystem
+  check) appear in the dashboard.
 
 A branch without any finding shows its name only, a failed scan is flagged with an `[Error]` marker
 on its line, and a published entry stored before the per-version summaries existed keeps a single

@@ -12,6 +12,7 @@ import re
 import tempfile
 import tomllib
 import urllib.parse
+from collections.abc import Iterable
 from pathlib import Path
 from textwrap import dedent
 from typing import Any, NamedTuple, cast
@@ -157,6 +158,40 @@ def format_vulnerability_counts(fixable: dict[str, int], total: dict[str, int]) 
     if fixable_group:
         return f"vulnerabilities: fixable: {fixable_group}; all: {total_group}"
     return f"vulnerabilities: all: {total_group}"
+
+
+def format_image_severity_counts(fixable: dict[str, int], total: dict[str, int]) -> str:
+    """
+    Build the severity counts summary of a container image scan.
+
+    The fixable vulnerabilities (Trivy knows a version that fixes them) are listed first, then
+    all the vulnerabilities — for example `fixable: 1 critical, 3 high; all: 2 critical, 4 high,
+    12 medium` —, the `fixable` group omitted when no vulnerability has a fix. Empty when the
+    scan reported no vulnerability.
+    """
+
+    def group(counts: dict[str, int]) -> str:
+        return ", ".join(
+            f"{number} {severity}" for severity, number in sorted_severity_counts(counts) if number
+        )
+
+    groups: list[str] = []
+    fixable_group = group(fixable)
+    if fixable_group:
+        groups.append(f"fixable: {fixable_group}")
+    total_group = group(total)
+    if total_group:
+        groups.append(f"all: {total_group}")
+    return "; ".join(groups)
+
+
+def sum_severity_counts(counts: Iterable[dict[str, int]]) -> dict[str, int]:
+    """Sum severity count dictionaries into a single one."""
+    total: dict[str, int] = {}
+    for item in counts:
+        for severity, number in item.items():
+            total[severity] = total.get(severity, 0) + number
+    return total
 
 
 def get_pre_commit_config(
@@ -563,6 +598,10 @@ class TrivyImage(BaseModel):
     """Number of vulnerabilities at or above the configured severity threshold."""
     severity_counts: dict[str, int] = {}
     """Number of vulnerabilities by lowercase severity, all severities whatever the display threshold."""
+    fixable_counts: dict[str, int] = {}
+    """Number of vulnerabilities with a known fix, by lowercase severity, whatever the display threshold."""
+    counts: str = ""
+    """The `fixable: …; all: …` summary of the severity counts, empty when the scan is clean."""
     below_threshold: str = ""
     """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
     below_threshold_count: int = 0
@@ -602,6 +641,12 @@ class TrivyReport(BaseModel):
     """Number of distinct images scanned (an image used by several applications is counted once)."""
     critical_total: int = 0
     """Total number of reported vulnerabilities across the distinct scanned images."""
+    severity_total: dict[str, int] = {}
+    """Total number of vulnerabilities by lowercase severity across the distinct scanned images."""
+    fixable_total: dict[str, int] = {}
+    """Total number of vulnerabilities with a known fix, by lowercase severity, scanned images deduplicated."""
+    counts: str = ""
+    """The `fixable: …; all: …` summary of the total severity counts, empty when the scan is clean."""
     below_threshold_total: int = 0
     """Total number of vulnerabilities below the display threshold across the distinct scanned images."""
     scan_errors: int = 0
@@ -623,6 +668,10 @@ class TrivyPublishedImage(BaseModel):
     """Number of vulnerabilities at or above the configured severity threshold."""
     severity_counts: dict[str, int] = {}
     """Number of vulnerabilities by lowercase severity, all severities whatever the display threshold."""
+    fixable_counts: dict[str, int] = {}
+    """Number of vulnerabilities with a known fix, by lowercase severity, whatever the display threshold."""
+    counts: str = ""
+    """The `fixable: …; all: …` summary of the severity counts, empty when the scan is clean."""
     below_threshold: str = ""
     """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
     below_threshold_count: int = 0
@@ -655,6 +704,12 @@ class TrivyPublishedReport(BaseModel):
     """Number of published tag references found in the publish configuration."""
     critical_total: int = 0
     """Total number of reported vulnerabilities across the distinct scanned digests."""
+    severity_total: dict[str, int] = {}
+    """Total number of vulnerabilities by lowercase severity across the distinct scanned digests."""
+    fixable_total: dict[str, int] = {}
+    """Total number of vulnerabilities with a known fix, by lowercase severity, scanned digests deduplicated."""
+    counts: str = ""
+    """The `fixable: …; all: …` summary of the total severity counts, empty when the scan is clean."""
     below_threshold_total: int = 0
     """Total number of vulnerabilities below the display threshold across the distinct scanned digests."""
     scan_errors: int = 0
@@ -1067,9 +1122,12 @@ async def scan_image(
     vulnerabilities: list[TrivyVulnerability] = []
     below_threshold_vulnerabilities: list[TrivyVulnerability] = []
     severity_counts: dict[str, int] = {}
+    fixable_counts: dict[str, int] = {}
     below_counts: dict[str, int] = {}
     for vuln in parsed:
         severity_counts[vuln.severity] = severity_counts.get(vuln.severity, 0) + 1
+        if vuln.fixed_version:
+            fixable_counts[vuln.severity] = fixable_counts.get(vuln.severity, 0) + 1
         if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity:
             vulnerabilities.append(vuln)
         else:
@@ -1082,6 +1140,8 @@ async def scan_image(
         image=image,
         critical_count=len(vulnerabilities),
         severity_counts=severity_counts,
+        fixable_counts=fixable_counts,
+        counts=format_image_severity_counts(fixable_counts, severity_counts),
         below_threshold=below_threshold,
         below_threshold_count=sum(below_counts.values()),
         vulnerabilities=vulnerabilities,
@@ -1247,11 +1307,16 @@ async def trivy_images(
 
     scan_errors = sum(1 for result in scanned if result.scan_error)
     critical_total = sum(result.critical_count for result in scanned)
+    severity_total = sum_severity_counts(result.severity_counts for result in scanned)
+    fixable_total = sum_severity_counts(result.fixable_counts for result in scanned)
     report = TrivyReport(
         branch=branch,
         applications=applications_report,
         image_count=len(unique_images),
         critical_total=critical_total,
+        severity_total=severity_total,
+        fixable_total=fixable_total,
+        counts=format_image_severity_counts(fixable_total, severity_total),
         below_threshold_total=sum(result.below_threshold_count for result in scanned),
         scan_errors=scan_errors,
     )
@@ -1561,6 +1626,8 @@ async def trivy_published_images(
                 versions=sorted(group["versions"]),
                 critical_count=result.critical_count,
                 severity_counts=result.severity_counts,
+                fixable_counts=result.fixable_counts,
+                counts=result.counts,
                 below_threshold=result.below_threshold,
                 below_threshold_count=result.below_threshold_count,
                 vulnerabilities=result.vulnerabilities,
@@ -1580,12 +1647,17 @@ async def trivy_published_images(
 
     scan_errors = sum(1 for result in scanned if result.scan_error)
     critical_total = sum(result.critical_count for result in scanned)
+    severity_total = sum_severity_counts(result.severity_counts for result in scanned)
+    fixable_total = sum_severity_counts(result.fixable_counts for result in scanned)
     report = TrivyPublishedReport(
         branch=branch,
         images=images,
         image_count=len(images),
         tag_count=len(refs),
         critical_total=critical_total,
+        severity_total=severity_total,
+        fixable_total=fixable_total,
+        counts=format_image_severity_counts(fixable_total, severity_total),
         below_threshold_total=sum(result.below_threshold_count for result in scanned),
         scan_errors=scan_errors,
     )

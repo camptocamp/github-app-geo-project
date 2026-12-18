@@ -46,7 +46,15 @@
   <!---->
   {% endfor %},
   <!---->
-  {% elif type_['summary_parts'] %}
+  {% if type_['summary_parts'] %}
+  <!---->
+  {% for part in type_['summary_parts'] %}
+  <!---->
+  <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+  <!---->
+  {% endfor %}
+  <!---->
+  {% endif %} {% elif type_['summary_parts'] %}
   <!---->
   {% for part in type_['summary_parts'] %}
   <!---->
@@ -89,7 +97,15 @@
   <!---->
   {% endfor %},
   <!---->
-  {% elif type_['summary_parts'] %}
+  {% if type_['summary_parts'] %}
+  <!---->
+  {% for part in type_['summary_parts'] %}
+  <!---->
+  <span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+  <!---->
+  {% endfor %}
+  <!---->
+  {% endif %} {% elif type_['summary_parts'] %}
   <!---->
   {% for part in type_['summary_parts'] %}
   <!---->

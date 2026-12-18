@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Audit**: The container images reports now show the severity counts split between the vulnerabilities that have a known fix and all of them — `fixable: 11 critical, 73 high, 47 medium, 3 low; all: 11 critical, 76 high, 55 medium, 6 low` — on the `trivy-images-<branch>` summary and detail pages, on the `trivy-published-<branch>` pages and version lines, and on the `Trivy images` / `Trivy published images` lines of the transversal dashboard, replacing the sole count of the vulnerabilities below the display threshold.
 - **Audit**: The `trivy-images-<branch>` summary now links a detail page for the images whose only vulnerabilities are below the display threshold (badged `[no critical]`), and the detail pages (images and published images) list those vulnerabilities in a collapsed section; they were previously counted but had no details at all.
 
 ### Fixed

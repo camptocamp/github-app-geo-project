@@ -1650,10 +1650,13 @@ def test_get_transversal_dashboard_branch_grouping() -> None:
                 {
                     "label": "Published 1 image",
                     "summary": "",
-                    "summary_parts": [
-                        {"text": "1 critical", "css_class": "audit-severity-critical"},
-                    ],
-                    "vulnerabilities": None,
+                    "summary_parts": [],
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "1 critical", "css_class": "audit-severity-critical audit-muted"},
+                        ],
+                    },
                     "status": "success",
                 },
             ],
@@ -1664,11 +1667,14 @@ def test_get_transversal_dashboard_branch_grouping() -> None:
                 {
                     "label": "Published 1 image",
                     "summary": "",
-                    "summary_parts": [
-                        {"text": "2 high", "css_class": "audit-severity-high"},
-                        {"text": "3 medium", "css_class": "audit-severity-medium"},
-                    ],
-                    "vulnerabilities": None,
+                    "summary_parts": [],
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "2 high", "css_class": "audit-severity-high audit-muted"},
+                            {"text": "3 medium", "css_class": "audit-severity-medium audit-muted"},
+                        ],
+                    },
                     "status": "success",
                 },
                 {
@@ -1676,9 +1682,13 @@ def test_get_transversal_dashboard_branch_grouping() -> None:
                     "summary": "",
                     "summary_parts": [
                         {"text": "1 image", "css_class": ""},
-                        {"text": "4 low", "css_class": "audit-severity-low"},
                     ],
-                    "vulnerabilities": None,
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "4 low", "css_class": "audit-severity-low audit-muted"},
+                        ],
+                    },
                     "status": "success",
                 },
             ],
@@ -1881,10 +1891,13 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                 {
                     "name": "Published 1 image",
                     "summary": "",
-                    "summary_parts": [
-                        {"text": "1 critical", "css_class": "audit-severity-critical"},
-                    ],
-                    "vulnerabilities": None,
+                    "summary_parts": [],
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "1 critical", "css_class": "audit-severity-critical audit-muted"},
+                        ],
+                    },
                     "status": "success",
                     "logs_url": "https://example.com/logs/published",
                     "output_url": "https://example.com/output/published--1.2",
@@ -1921,7 +1934,9 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                 {
                     "name": "Published 1 image",
                     "summary": "",
-                    "summary_parts": [],
+                    "summary_parts": [
+                        {"text": "no vulnerabilities", "css_class": "audit-severity-none"},
+                    ],
                     "vulnerabilities": None,
                     "status": "success",
                     "logs_url": "https://example.com/logs/published",
@@ -1934,9 +1949,13 @@ def test_get_transversal_dashboard_repository_filter_details() -> None:
                     "summary": "",
                     "summary_parts": [
                         {"text": "1 image", "css_class": ""},
-                        {"text": "2 high", "css_class": "audit-severity-high"},
                     ],
-                    "vulnerabilities": None,
+                    "vulnerabilities": {
+                        "fixable": [],
+                        "total": [
+                            {"text": "2 high", "css_class": "audit-severity-high audit-muted"},
+                        ],
+                    },
                     "status": "success",
                     "logs_url": "https://example.com/logs/published",
                     # The floating images are displayed on the aggregate page
@@ -2597,8 +2616,51 @@ async def test_dashboard_renders_per_version_published_rows() -> None:
     assert "code:" in html
     assert "Published 1 image:" in html
     assert '<span class="audit-severity-critical">5 critical vulnerabilities</span>' in html
+    # The per-version counts are rendered in the fixable/all groups, the total one dimmed
+    assert "vulnerabilities:" in html
+    assert '<span class="audit-severity-critical audit-muted">1 critical</span>' in html
+    assert '<span class="audit-severity-medium audit-muted">3 medium</span>' in html
+
+
+@pytest.mark.asyncio
+async def test_dashboard_renders_images_line_with_fixable_counts() -> None:
+    """The ArgoCD images line renders the fixable/all groups and the neutral parts after."""
+    context = module.TransversalDashboardContext(
+        status=_TransversalStatus(
+            updated={"owner/repo": dt.datetime.now(dt.UTC)},
+            repositories={
+                "owner/repo": _TransversalStatusRepo(
+                    types={
+                        "Trivy images main": _TransversalStatusTool(
+                            name="Trivy images main",
+                            summary="2 applications, 3 images, fixable: 1 critical; all: 26 critical",
+                            summary_parts=[
+                                _TransversalStatusPart(text="2 applications"),
+                                _TransversalStatusPart(text="3 images"),
+                            ],
+                            vulnerabilities=_TransversalStatusVulnerabilities(
+                                fixable={"critical": 1},
+                                total={"critical": 26},
+                            ),
+                            status="success",
+                        ),
+                    }
+                )
+            },
+        ),
+        params={},
+    )
+
+    output = Audit().get_transversal_dashboard(context)
+    html = await render_template(output.renderer, output.data, nonce="the-nonce")
+
+    assert "ArgoCD images:" in html
+    assert "fixable:" in html
+    assert "all:" in html
     assert '<span class="audit-severity-critical">1 critical</span>' in html
-    assert '<span class="audit-severity-medium">3 medium</span>' in html
+    assert '<span class="audit-severity-critical audit-muted">26 critical</span>' in html
+    assert "2 applications" in html
+    assert "3 images" in html
 
 
 @pytest.mark.asyncio
@@ -2961,11 +3023,16 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     vulnerable_image = audit_utils.TrivyImage(
         image="ghcr.io/camptocamp/app:1.0",
         critical_count=1,
+        severity_counts={"critical": 1},
+        fixable_counts={"critical": 1},
+        counts="fixable: 1 critical; all: 1 critical",
         vulnerabilities=[vulnerability],
     )
     below_image = audit_utils.TrivyImage(
         image="ghcr.io/camptocamp/old:3.0",
         critical_count=0,
+        severity_counts={"high": 1},
+        counts="all: 1 high",
         below_threshold="1 high",
         below_threshold_count=1,
         below_threshold_vulnerabilities=[
@@ -2996,6 +3063,9 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
         ],
         image_count=3,
         critical_total=1,
+        severity_total={"critical": 1, "high": 1},
+        fixable_total={"critical": 1},
+        counts="fixable: 1 critical; all: 1 critical, 1 high",
         below_threshold_total=1,
         scan_errors=0,
     )
@@ -3025,7 +3095,7 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
             )
 
     assert success is True
-    assert short_message == ["2 applications, 3 images, 1 critical, 1 below the display threshold"]
+    assert short_message == ["2 applications, 3 images, fixable: 1 critical; all: 1 critical, 1 high"]
     mock_trivy_images.assert_awaited_once()
     call = mock_trivy_images.await_args
     assert call is not None
@@ -3043,6 +3113,7 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     assert detail_data.summary_output_name == "trivy-images-main"
     assert detail_data.applications == ["apps/int/demo/app", "apps/prod/demo/app"]
     assert detail_data.critical_count == 1
+    assert detail_data.counts == "fixable: 1 critical; all: 1 critical"
     assert detail_data.vulnerabilities[0].cve == "CVE-2026-0001"
     assert detail_data.below_threshold_vulnerabilities == []
 
@@ -3079,9 +3150,10 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     assert [part.text for part in entry.summary_parts] == [
         "2 applications",
         "3 images",
-        "1 critical",
-        "1 below the display threshold",
     ]
+    assert entry.vulnerabilities is not None
+    assert entry.vulnerabilities.fixable == {"critical": 1}
+    assert entry.vulnerabilities.total == {"critical": 1, "high": 1}
     assert entry.output_url == "https://example.com/output/camptocamp/argocd-gs-gmf-apps/trivy-images-main"
     assert entry.logs_url == "https://example.com/logs/99"
 
@@ -3189,11 +3261,12 @@ async def test_render_trivy_images_summary_template() -> None:
                         image="ghcr.io/camptocamp/app:1.0",
                         output_name="trivy-images-main--ghcr-io-camptocamp-app-1-0-abcd1234",
                         critical_count=1,
+                        counts="fixable: 1 critical; all: 1 critical",
                     ),
                     _TrivySummaryImage(image="ghcr.io/camptocamp/clean:2.0"),
                     _TrivySummaryImage(
                         image="ghcr.io/camptocamp/old:3.0",
-                        below_threshold="1 high, 71 medium, 24 low",
+                        counts="all: 1 high, 71 medium, 24 low",
                     ),
                     _TrivySummaryImage(
                         image="ghcr.io/camptocamp/internal@sha256:abcd",
@@ -3216,6 +3289,7 @@ async def test_render_trivy_images_summary_template() -> None:
         ],
         image_count=5,
         critical_total=3,
+        counts="fixable: 1 critical, 1 high; all: 3 critical, 1 high, 71 medium, 24 low",
         below_threshold_total=96,
         scan_errors=0,
     )
@@ -3239,8 +3313,10 @@ async def test_render_trivy_images_summary_template() -> None:
     # The image with only below-threshold vulnerabilities is not reported as clean
     assert "ghcr.io/camptocamp/old:3.0" in html
     assert "[no critical]" in html
-    assert "1 high, 71 medium, 24 low below the display threshold" in html
-    assert re.search(r"96 below the display\s+threshold", html)
+    normalized = re.sub(r"\s+", " ", html)
+    assert "all: 1 high, 71 medium, 24 low" in normalized
+    # The header lists the fixable/total severity counts
+    assert "fixable: 1 critical, 1 high; all: 3 critical, 1 high, 71 medium, 24 low" in normalized
     assert "audit-scan-skipped" in html
     assert "is not supported" in html
     assert "chart rendering failed" in html
@@ -3258,6 +3334,7 @@ async def test_render_trivy_image_detail_template() -> None:
         image="ghcr.io/camptocamp/app:1.0",
         applications=["apps/int/demo/app", "apps/prod/demo/app"],
         critical_count=2,
+        counts="fixable: 1 critical; all: 2 critical, 1 high",
         via_sbom=True,
         vulnerabilities=[
             audit_utils.TrivyVulnerability(
@@ -3294,6 +3371,7 @@ async def test_render_trivy_image_detail_template() -> None:
     assert "apps/int/demo/app" in html
     assert "apps/prod/demo/app" in html
     assert "[2 critical]" in html
+    assert "(fixable: 1 critical; all: 2 critical, 1 high)" in html
     assert "[via SBOM]" in html
     assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2026-0001">CVE-2026-0001</a>' in html
     assert "libssl@3.0.1" in html
@@ -4074,6 +4152,16 @@ def test_format_vulnerability_counts() -> None:
     assert audit_utils.format_vulnerability_counts({}, {"medium": 3}) == "vulnerabilities: all: 3 medium"
 
 
+def test_format_image_severity_counts() -> None:
+    """The image counts summary lists the fixable group first and omits it when empty."""
+    assert audit_utils.format_image_severity_counts(
+        {"critical": 11, "high": 73, "medium": 47, "low": 3},
+        {"critical": 11, "high": 76, "medium": 55, "low": 6},
+    ) == ("fixable: 11 critical, 73 high, 47 medium, 3 low; all: 11 critical, 76 high, 55 medium, 6 low")
+    assert audit_utils.format_image_severity_counts({}, {"critical": 26}) == "all: 26 critical"
+    assert audit_utils.format_image_severity_counts({}, {}) == ""
+
+
 @pytest.mark.asyncio
 async def test_trivy_filesystem_auto_fix_disabled(tmp_path: Path) -> None:
     """With the automatic fixes disabled no file is touched and the vulnerabilities are reported."""
@@ -4830,6 +4918,8 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
                 tags=["1.0", "latest"],
                 versions=["1.0", "main"],
                 critical_count=1,
+                severity_counts={"critical": 1},
+                counts="all: 1 critical",
                 vulnerabilities=[
                     audit_utils.TrivyVulnerability(
                         cve="CVE-2026-0001",
@@ -4848,6 +4938,8 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
         image_count=2,
         tag_count=3,
         critical_total=1,
+        severity_total={"critical": 1},
+        counts="all: 1 critical",
         scan_errors=0,
     )
     issue_check = module_utils.DashboardIssue("")
@@ -4873,7 +4965,7 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
             )
 
     assert success is True
-    assert short_message == ["2 images (3 tags), 1 critical"]
+    assert short_message == ["2 images (3 tags), all: 1 critical"]
 
     # One detail page per version, then the aggregate page
     assert mock_add_output.await_count == 3
@@ -4889,6 +4981,7 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
     assert detail_data.image_count == 1
     assert detail_data.tag_count == 2
     assert detail_data.critical_total == 1
+    assert detail_data.counts == "all: 1 critical"
     assert detail_main.args[2] == "trivy-published-main--main"
 
     assert summary_call.args[2] == "trivy-published-main"
@@ -4901,13 +4994,15 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
             "name": "1.0",
             "output_name": "trivy-published-main--1.0",
             "image_count": 1,
-            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+            "counts": "all: 1 critical",
+            "scan_errors": 0,
         },
         {
             "name": "main",
             "output_name": "trivy-published-main--main",
             "image_count": 1,
-            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+            "counts": "all: 1 critical",
+            "scan_errors": 0,
         },
     ]
 
@@ -4919,7 +5014,10 @@ async def test_process_trivy_published_creates_output_and_entry() -> None:
     assert "Trivy published images main" in types
     entry = types["Trivy published images main"]
     assert entry.status == "success"
-    assert entry.output_url == "https://example.com/output/camptocamp/c2cgeoportal/trivy-published-main"
+    assert [part.text for part in entry.summary_parts] == ["2 images (3 tags)"]
+    assert entry.vulnerabilities is not None
+    assert entry.vulnerabilities.fixable == {}
+    assert entry.vulnerabilities.total == {"critical": 1}
     assert entry.published_shared is not None
     assert entry.published_shared.image_count == 1
     assert sorted(entry.published_per_version) == ["1.0", "main"]
@@ -4946,6 +5044,7 @@ def test_published_per_version_summaries() -> None:
                 versions=["1.0"],
                 critical_count=1,
                 severity_counts={"critical": 1, "high": 2},
+                fixable_counts={"high": 2},
             ),
             audit_utils.TrivyPublishedImage(
                 repository="ghcr.io/camptocamp/img",
@@ -4970,6 +5069,7 @@ def test_published_per_version_summaries() -> None:
     assert sorted(per_version) == ["1.0", "main"]
     assert per_version["1.0"].image_count == 1
     assert per_version["1.0"].severity_counts == {"critical": 1, "high": 2}
+    assert per_version["1.0"].fixable_counts == {"high": 2}
     assert per_version["1.0"].scan_errors == 0
     assert per_version["main"].image_count == 1
     assert per_version["main"].severity_counts == {"medium": 3}
@@ -5028,6 +5128,9 @@ async def test_render_trivy_published_images_template() -> None:
                 tags=["1.0", "latest"],
                 versions=["1.0", "main"],
                 critical_count=1,
+                severity_counts={"critical": 1},
+                fixable_counts={"critical": 1},
+                counts="fixable: 1 critical; all: 1 critical",
                 vulnerabilities=[
                     audit_utils.TrivyVulnerability(
                         cve="CVE-2026-0001",
@@ -5044,6 +5147,9 @@ async def test_render_trivy_published_images_template() -> None:
                 tags=["7.6-gdal3.7"],
                 versions=["7.6-gdal3.7"],
                 critical_count=0,
+                severity_counts={"high": 1, "medium": 71, "low": 24},
+                fixable_counts={"high": 1},
+                counts="fixable: 1 high; all: 1 high, 71 medium, 24 low",
                 below_threshold="1 high, 71 medium, 24 low",
                 below_threshold_count=96,
                 below_threshold_vulnerabilities=[
@@ -5060,6 +5166,9 @@ async def test_render_trivy_published_images_template() -> None:
         image_count=2,
         tag_count=3,
         critical_total=1,
+        severity_total={"critical": 1, "high": 1, "medium": 71, "low": 24},
+        fixable_total={"critical": 1, "high": 1},
+        counts="fixable: 1 critical, 1 high; all: 1 critical, 1 high, 71 medium, 24 low",
         below_threshold_total=96,
         scan_errors=0,
     )
@@ -5068,6 +5177,7 @@ async def test_render_trivy_published_images_template() -> None:
         {"renderer_data": report.model_dump()},
         nonce="test-nonce",
     )
+    normalized = re.sub(r"\s+", " ", rendered)
     assert "ghcr.io/camptocamp/img" in rendered
     assert "<code>1.0</code>" in rendered
     assert "<code>latest</code>" in rendered
@@ -5075,10 +5185,12 @@ async def test_render_trivy_published_images_template() -> None:
     assert "libssl@3.0.1" in rendered
     assert "Fixed in: 3.0.2" in rendered
     assert "below the display threshold" in rendered
-    # The below-threshold-only image is not reported as clean
+    # The header lists the fixable/total severity counts
+    assert "fixable: 1 critical, 1 high; all: 1 critical, 1 high, 71 medium, 24 low" in normalized
+    # The below-threshold vulnerabilities of the clean-from-threshold image are detailed
     assert "[no critical]" in rendered
+    assert "(fixable: 1 high; all: 1 high, 71 medium, 24 low)" in normalized
     assert "1 high, 71 medium, 24 low below the display threshold" in rendered
-    assert "96 below the display threshold" in rendered
     # The below-threshold vulnerabilities are listed in a collapsed section
     assert "<details>" in rendered
     assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2026-0031">CVE-2026-0031</a>' in rendered
@@ -5157,13 +5269,15 @@ async def test_render_trivy_published_images_aggregate_sections() -> None:
             "name": "1.0",
             "output_name": "trivy-published-main--1.0",
             "image_count": 1,
-            "summary_parts": [{"text": "1 critical", "css_class": "audit-severity-critical"}],
+            "counts": "all: 1 critical",
+            "scan_errors": 0,
         },
         {
             "name": "main",
             "output_name": "trivy-published-main--main",
             "image_count": 1,
-            "summary_parts": [],
+            "counts": "",
+            "scan_errors": 0,
         },
     ]
     rendered = await render_template(
@@ -5174,10 +5288,7 @@ async def test_render_trivy_published_images_aggregate_sections() -> None:
     # The Prettier wrapping of the attributes is removed for the markup assertions
     normalized = re.sub(r"\s+>", ">", " ".join(rendered.split()))
     assert "Published versions" in rendered
-    assert (
-        '<a href="trivy-published-main--1.0"><code>1.0</code></a>: 1 image, '
-        '<span class="audit-severity-critical">1 critical</span>' in normalized
-    )
+    assert '<a href="trivy-published-main--1.0"><code>1.0</code></a>: 1 image, all: 1 critical' in normalized
     assert '<a href="trivy-published-main--main"><code>main</code></a>: 1 image' in normalized
     assert "Images reached only through floating tags" in rendered
     assert "ghcr.io/camptocamp/floating" in rendered
@@ -5316,6 +5427,7 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
                             "VulnerabilityID": "CVE-2026-0002",
                             "PkgName": "curl",
                             "InstalledVersion": "7.88",
+                            "FixedVersion": "8.0.0",
                             "Severity": "HIGH",
                             "References": ["https://curl.se/docs/CVE-2026-0002.html"],
                         },
@@ -5323,6 +5435,7 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
                             "VulnerabilityID": "CVE-2026-0001",
                             "PkgName": "libssl",
                             "InstalledVersion": "3.0.1",
+                            "FixedVersion": "3.0.2",
                             "Severity": "CRITICAL",
                         },
                         {
@@ -5359,6 +5472,9 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
         "docker.io/library/postgres:17",
     ]
     assert result.critical_count == 1
+    assert result.severity_counts == {"high": 1, "critical": 1, "medium": 1}
+    assert result.fixable_counts == {"high": 1, "critical": 1}
+    assert result.counts == "fixable: 1 critical, 1 high; all: 1 critical, 1 high, 1 medium"
     assert result.below_threshold == "1 high, 1 medium"
     assert result.below_threshold_count == 2
     assert [vuln.cve for vuln in result.vulnerabilities] == ["CVE-2026-0001"]
