@@ -3551,6 +3551,98 @@ async def test_render_trivy_published_images_template_legacy_stored_data() -> No
     assert "no vulnerabilities" not in normalized
 
 
+@pytest.mark.asyncio
+async def test_render_trivy_images_template_all_failed_is_not_clean() -> None:
+    """A summary whose every image failed to scan does not claim `no vulnerabilities`."""
+    failed = {
+        "branch": "main",
+        "applications": [
+            {
+                "application": "apps/int/demo/app",
+                "images": [
+                    {
+                        "image": "ghcr.io/camptocamp/app:1.0",
+                        "output_name": "",
+                        "critical_count": 0,
+                        "counts": "",
+                        "scan_error": "DENIED",
+                        "skip_reason": "",
+                        "via_sbom": False,
+                        "collapsed": False,
+                    },
+                    {
+                        "image": "ghcr.io/camptocamp/other:2.0",
+                        "output_name": "",
+                        "critical_count": 0,
+                        "counts": "",
+                        "scan_error": "RATE_LIMITED",
+                        "skip_reason": "",
+                        "via_sbom": False,
+                        "collapsed": False,
+                    },
+                ],
+            }
+        ],
+        "image_count": 2,
+        "critical_total": 0,
+        "counts": "",
+        "below_threshold_total": 0,
+        "scan_errors": 2,
+    }
+    html = await render_template(
+        "github_app_geo_project:module/audit/images.html",
+        {"renderer_data": failed},
+        nonce="test-nonce",
+    )
+    normalized = re.sub(r"\s+", " ", html)
+    assert "1 applications, 2 distinct images, 2 scan error(s)" in normalized
+    assert "[DENIED]" in normalized
+    assert "[RATE_LIMITED]" in normalized
+    assert "no vulnerabilities" not in normalized
+
+
+@pytest.mark.asyncio
+async def test_render_trivy_published_images_template_all_failed_is_not_clean() -> None:
+    """A published report whose every image failed to scan does not claim `no vulnerabilities`."""
+    failed = {
+        "branch": "main",
+        "version": "1.0",
+        "summary_output_name": "trivy-published-main",
+        "images": [
+            {
+                "repository": "ghcr.io/camptocamp/img",
+                "digest": "sha256:d1",
+                "tags": ["1.0"],
+                "versions": ["1.0"],
+                "critical_count": 0,
+                "counts": "",
+                "scan_error": "DENIED",
+                "via_sbom": False,
+                "vulnerabilities": [],
+                "below_threshold_vulnerabilities": [],
+            },
+        ],
+        "image_count": 1,
+        "tag_count": 1,
+        "critical_total": 0,
+        "severity_total": {},
+        "fixable_total": {},
+        "counts": "",
+        "below_threshold_total": 0,
+        "scan_errors": 1,
+        "versions": [],
+    }
+    rendered = await render_template(
+        "github_app_geo_project:module/audit/published-images.html",
+        {"renderer_data": failed},
+        nonce="test-nonce",
+    )
+    normalized = re.sub(r"\s+>", ">", " ".join(rendered.split()))
+    assert "1 distinct images, 1 published tags, 1 scan error(s)" in normalized
+    assert "[DENIED]" in normalized
+    assert "no vulnerabilities" not in normalized
+
+
 def _dependency_vulnerability(
     file: str = "poetry.lock",
     package: str = "urllib3",

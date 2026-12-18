@@ -27,11 +27,11 @@
 <h2>{{ renderer_data['branch'] }}</h2>
 <p class="audit-image-count">
   {{ renderer_data['applications'] | length }} applications, {{ renderer_data['image_count'] }} distinct
-  images, {% if renderer_data['counts'] %}{{ renderer_data['counts'] }}{% elif renderer_data['critical_total']
-  or renderer_data['below_threshold_total'] %}{{ renderer_data['critical_total'] }} critical vulnerabilities{%
-  if renderer_data['below_threshold_total'] %}, {{ renderer_data['below_threshold_total'] }} below the display
-  threshold{% endif %}{% else %}no vulnerabilities{% endif %}{% if renderer_data['scan_errors'] %}, {{
-  renderer_data['scan_errors'] }} scan error(s){% endif %}
+  images{% if renderer_data['counts'] %}, {{ renderer_data['counts'] }}{% elif renderer_data['critical_total']
+  or renderer_data['below_threshold_total'] %}, {{ renderer_data['critical_total'] }} critical
+  vulnerabilities{% if renderer_data['below_threshold_total'] %}, {{ renderer_data['below_threshold_total'] }}
+  below the display threshold{% endif %}{% elif not renderer_data['scan_errors'] %}, no vulnerabilities{%
+  endif %}{% if renderer_data['scan_errors'] %}, {{ renderer_data['scan_errors'] }} scan error(s){% endif %}
 </p>
 <!---->
 {% if not renderer_data['applications'] %}
