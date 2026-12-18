@@ -227,12 +227,13 @@ Every `trivy (<branch>)` job creates or updates the
 `/output/<owner>/<repository>/trivy-images-<branch>` **summary** page, listing per application the
 container images it uses with, for each image, its count of vulnerabilities at or above
 `trivy.image.severity-threshold` (default `critical`); vulnerabilities below the threshold are counted
-and displayed per image (`N high, M medium, ...`) but their details are not stored. Each image with at
-least one reported vulnerability gets a link to a **detail**
+and displayed per image (`N high, M medium, ...`). Each image with at least one vulnerability, at or
+below the threshold, gets a link to a **detail**
 page `/output/<owner>/<repository>/trivy-images-<branch>--<image slug>` — the image reference
 lower-cased, non-alphanumeric characters replaced by `-`, suffixed with a short hash of the reference
 for uniqueness — listing its full vulnerabilities (CVE, package, installed version, fixed version,
-title) and the applications that use it. There is one detail page per distinct image, whatever the
+title) and the applications that use it; the below-threshold ones are listed in a collapsed section
+of the page, without their references (never displayed) to keep the page bounded. There is one detail page per distinct image, whatever the
 number of applications referencing it, so the page size no longer grows with the product of the
 applications and their vulnerabilities. The detail pages of the images that have no more
 vulnerability are removed at the end of each run. The transversal status gets a
@@ -287,7 +288,8 @@ Every `trivy-published (<branch>)` job creates or updates one page per published
 `/output/<owner>/<repository>/trivy-published-<branch>--<version>`, listing per scanned image its
 repository, digest, the equivalent tags and the supported versions that publish it, and the reported
 vulnerabilities at or above `trivy.image.severity-threshold` (the ones below the threshold are counted
-and displayed but not stored); an image published by several versions is displayed on each of their
+and displayed, and listed in a collapsed section of the image block); an image published by several
+versions is displayed on each of their
 pages. The `/output/<owner>/<repository>/trivy-published-<branch>` aggregate page lists the versions
 with their counts and a link to each version page, and details the images reached only through
 floating tags. The transversal status gets a `Trivy published images <branch>` entry
@@ -450,5 +452,6 @@ You can control which vulnerabilities appear on the output pages; the dashboard 
 - `trivy.filesystem.dashboard-severity-threshold` — same, for the Trivy dependencies output page (default: `critical`)
 - `trivy.image.severity-threshold` — minimum severity level displayed with full details on the Trivy
   container images and published images output pages (default: `critical`); all the severities are scanned,
-  the vulnerabilities below the threshold are counted and displayed but their details are not stored
+  the vulnerabilities below the threshold are counted and displayed, and their details are listed in a
+  collapsed section of the image detail pages
 - `trivy.filesystem.excluded-files` — same, for the Trivy dependencies output page

@@ -2963,6 +2963,20 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
         critical_count=1,
         vulnerabilities=[vulnerability],
     )
+    below_image = audit_utils.TrivyImage(
+        image="ghcr.io/camptocamp/old:3.0",
+        critical_count=0,
+        below_threshold="1 high",
+        below_threshold_count=1,
+        below_threshold_vulnerabilities=[
+            audit_utils.TrivyVulnerability(
+                cve="CVE-2026-0002",
+                package="curl",
+                installed_version="7.88",
+                severity="high",
+            )
+        ],
+    )
     report = audit_utils.TrivyReport(
         branch="main",
         applications=[
@@ -2970,6 +2984,7 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
                 application="apps/int/demo/app",
                 images=[
                     vulnerable_image,
+                    below_image,
                     audit_utils.TrivyImage(image="ghcr.io/camptocamp/clean:2.0", critical_count=0),
                 ],
             ),
@@ -2979,8 +2994,9 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
                 images=[vulnerable_image],
             ),
         ],
-        image_count=2,
+        image_count=3,
         critical_total=1,
+        below_threshold_total=1,
         scan_errors=0,
     )
 
@@ -3009,15 +3025,15 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
             )
 
     assert success is True
-    assert short_message == ["2 applications, 2 images, 1 critical"]
+    assert short_message == ["2 applications, 3 images, 1 critical, 1 below the display threshold"]
     mock_trivy_images.assert_awaited_once()
     call = mock_trivy_images.await_args
     assert call is not None
     assert call.args[4] == "tok"
 
-    # One detail page for the vulnerable image, then the summary page
-    assert mock_add_output.await_count == 2
-    detail_call, summary_call = mock_add_output.await_args_list
+    # One detail page per image with findings (threshold or below), then the summary page
+    assert mock_add_output.await_count == 3
+    detail_call, detail_below_call, summary_call = mock_add_output.await_args_list
     assert (
         detail_call.args[2] == f"trivy-images-main--{_trivy_image_output_slug('ghcr.io/camptocamp/app:1.0')}"
     )
@@ -3028,13 +3044,28 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     assert detail_data.applications == ["apps/int/demo/app", "apps/prod/demo/app"]
     assert detail_data.critical_count == 1
     assert detail_data.vulnerabilities[0].cve == "CVE-2026-0001"
+    assert detail_data.below_threshold_vulnerabilities == []
+
+    # The image with only below-threshold vulnerabilities also gets its detail page
+    assert (
+        detail_below_call.args[2]
+        == f"trivy-images-main--{_trivy_image_output_slug('ghcr.io/camptocamp/old:3.0')}"
+    )
+    detail_below_data = detail_below_call.kwargs["renderer_data"]
+    assert isinstance(detail_below_data, _TrivyImageDetail)
+    assert detail_below_data.critical_count == 0
+    assert detail_below_data.vulnerabilities == []
+    assert detail_below_data.below_threshold == "1 high"
+    assert [vuln.cve for vuln in detail_below_data.below_threshold_vulnerabilities] == ["CVE-2026-0002"]
 
     assert summary_call.args[2] == "trivy-images-main"
     assert summary_call.args[3] == "github_app_geo_project:module/audit/images.html"
     summary_data = summary_call.kwargs["renderer_data"]
     assert isinstance(summary_data, _TrivyImagesSummary)
     assert summary_data.applications[0].images[0].output_name == detail_call.args[2]
-    assert summary_data.applications[0].images[1].output_name == ""
+    assert summary_data.applications[0].images[1].output_name == detail_below_call.args[2]
+    # The image without any vulnerability has no detail page
+    assert summary_data.applications[0].images[2].output_name == ""
     assert summary_data.applications[1].images[0].output_name == detail_call.args[2]
 
     # The detail page of the image that is not scanned anymore is removed
@@ -3045,7 +3076,12 @@ async def test_process_trivy_creates_output_and_transversal_entry() -> None:
     assert "Trivy images main" in types
     entry = types["Trivy images main"]
     assert entry.status == "success"
-    assert [part.text for part in entry.summary_parts] == ["2 applications", "2 images", "1 critical"]
+    assert [part.text for part in entry.summary_parts] == [
+        "2 applications",
+        "3 images",
+        "1 critical",
+        "1 below the display threshold",
+    ]
     assert entry.output_url == "https://example.com/output/camptocamp/argocd-gs-gmf-apps/trivy-images-main"
     assert entry.logs_url == "https://example.com/logs/99"
 
@@ -3238,6 +3274,15 @@ async def test_render_trivy_image_detail_template() -> None:
                 severity="critical",
             ),
         ],
+        below_threshold="1 high",
+        below_threshold_vulnerabilities=[
+            audit_utils.TrivyVulnerability(
+                cve="CVE-2026-0003",
+                package="zlib",
+                installed_version="1.2",
+                severity="high",
+            ),
+        ],
     )
     html = await render_template(
         "github_app_geo_project:module/audit/image.html",
@@ -3255,6 +3300,11 @@ async def test_render_trivy_image_detail_template() -> None:
     assert "Fixed in: 3.0.2" in html
     assert "RHSA-2026-0002" in html
     assert "No fix available" in html
+    # The below-threshold vulnerabilities are listed in a collapsed section
+    assert "<details>" in html
+    assert "1 high below the display threshold" in html
+    assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2026-0003">CVE-2026-0003</a>' in html
+    assert "zlib@1.2" in html
 
 
 def _dependency_vulnerability(
@@ -4996,6 +5046,15 @@ async def test_render_trivy_published_images_template() -> None:
                 critical_count=0,
                 below_threshold="1 high, 71 medium, 24 low",
                 below_threshold_count=96,
+                below_threshold_vulnerabilities=[
+                    audit_utils.TrivyVulnerability(
+                        cve="CVE-2026-0031",
+                        package="libxml2",
+                        installed_version="2.9.13",
+                        fixed_version="2.9.14",
+                        severity="high",
+                    )
+                ],
             ),
         ],
         image_count=2,
@@ -5020,6 +5079,10 @@ async def test_render_trivy_published_images_template() -> None:
     assert "[no critical]" in rendered
     assert "1 high, 71 medium, 24 low below the display threshold" in rendered
     assert "96 below the display threshold" in rendered
+    # The below-threshold vulnerabilities are listed in a collapsed section
+    assert "<details>" in rendered
+    assert '<a href="https://nvd.nist.gov/vuln/detail/CVE-2026-0031">CVE-2026-0031</a>' in rendered
+    assert "libxml2@2.9.13" in rendered
 
 
 def test_published_version_output_slug() -> None:
@@ -5241,9 +5304,9 @@ async def test_scan_image_falls_back_to_the_image() -> None:
 
 
 @pytest.mark.asyncio
-async def test_scan_image_keeps_only_vulnerabilities_at_or_above_threshold() -> None:
-    """All severities are scanned, the full details are kept at or above the threshold and the
-    ones below are counted."""
+async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
+    """All severities are scanned, the full details are kept on both sides of the threshold,
+    the below-threshold ones with their references dropped for the page size."""
     trivy_stdout = json.dumps(
         {
             "Results": [
@@ -5254,6 +5317,7 @@ async def test_scan_image_keeps_only_vulnerabilities_at_or_above_threshold() -> 
                             "PkgName": "curl",
                             "InstalledVersion": "7.88",
                             "Severity": "HIGH",
+                            "References": ["https://curl.se/docs/CVE-2026-0002.html"],
                         },
                         {
                             "VulnerabilityID": "CVE-2026-0001",
@@ -5298,6 +5362,11 @@ async def test_scan_image_keeps_only_vulnerabilities_at_or_above_threshold() -> 
     assert result.below_threshold == "1 high, 1 medium"
     assert result.below_threshold_count == 2
     assert [vuln.cve for vuln in result.vulnerabilities] == ["CVE-2026-0001"]
+    assert [vuln.cve for vuln in result.below_threshold_vulnerabilities] == [
+        "CVE-2026-0002",
+        "CVE-2026-0003",
+    ]
+    assert not any(vuln.references for vuln in result.below_threshold_vulnerabilities)
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         result = await audit_utils.scan_image(
@@ -5315,6 +5384,7 @@ async def test_scan_image_keeps_only_vulnerabilities_at_or_above_threshold() -> 
     assert result.critical_count == 3
     assert result.below_threshold == ""
     assert result.below_threshold_count == 0
+    assert result.below_threshold_vulnerabilities == []
     assert [vuln.cve for vuln in result.vulnerabilities] == [
         "CVE-2026-0001",
         "CVE-2026-0002",

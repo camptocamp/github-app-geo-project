@@ -2,6 +2,10 @@
 
 ## 2026-12-18
 
+### Added
+
+- **Audit**: The `trivy-images-<branch>` summary now links a detail page for the images whose only vulnerabilities are below the display threshold (badged `[no critical]`), and the detail pages (images and published images) list those vulnerabilities in a collapsed section; they were previously counted but had no details at all.
+
 ### Fixed
 
 - **Patch**: The open `ghci/patch/` pull requests are now matched exactly on the target branch: a branch like `prod-2-10-advance` that only shares a prefix with the target branch `prod-2-10` is no longer reused (and its pull request no longer receives commits based on the wrong branch), and a reusable pull request must also target the branch being patched.

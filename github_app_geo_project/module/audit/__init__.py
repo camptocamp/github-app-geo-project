@@ -1059,7 +1059,7 @@ class _TrivySummaryImage(BaseModel):
     image: str
     """The container image reference, empty when the chart rendering failed."""
     output_name: str = ""
-    """Name of the detail output page, empty when the image has no vulnerability to display."""
+    """Name of the detail output page, empty when the image has no vulnerability at all."""
     critical_count: int = 0
     """Number of vulnerabilities at or above the configured severity threshold."""
     below_threshold: str = ""
@@ -1114,6 +1114,8 @@ class _TrivyImageDetail(BaseModel):
     """The reported vulnerabilities at or above the configured severity threshold."""
     below_threshold: str = ""
     """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
+    below_threshold_vulnerabilities: list[audit_utils.TrivyVulnerability] = []
+    """The full vulnerabilities below the severity threshold, with the references dropped."""
     via_sbom: bool = False
     """True when the scan was performed on the downloaded SBOM attestation instead of the image."""
 
@@ -1134,8 +1136,9 @@ async def _process_trivy(
     """
     Scan the container images used by the ArgoCD applications with Trivy.
 
-    The result is split in one `Output` page per image that has vulnerabilities to display
-    (`trivy-images-<branch>--<image slug>`) and a summary `trivy-images-<branch>` page listing
+    The result is split in one `Output` page per image that has a vulnerability to display
+    (`trivy-images-<branch>--<image slug>`, below-display-threshold vulnerabilities included) and
+    a summary `trivy-images-<branch>` page listing
     the images of each application with their counts and links to the detail pages, so that no
     single page grows with the product of the applications and their vulnerabilities. A
     `Trivy images <branch>` entry is added to the transversal dashboard, linking the summary
@@ -1180,9 +1183,10 @@ async def _process_trivy(
     fatal = report.scan_errors > 0 and report.scan_errors >= report.image_count
     success = not fatal
 
-    # One detail page per distinct image that has reported vulnerabilities, the applications
-    # referencing an image without vulnerability have nothing to display. An image shared by
-    # several applications is scanned once, any application's reference carries the result.
+    # One detail page per distinct image that has a reported vulnerability, below the display
+    # threshold included (the image is not clean, its findings deserve a page); an image without
+    # any vulnerability has nothing to display. An image shared by several applications is
+    # scanned once, any application's reference carries the result.
     image_applications: dict[str, list[str]] = {}
     image_results: dict[str, audit_utils.TrivyImage] = {}
     for application in report.applications:
@@ -1195,7 +1199,11 @@ async def _process_trivy(
     detailed_images: set[str] = set()
     for image_reference, applications in sorted(image_applications.items()):
         scanned = image_results[image_reference]
-        if not scanned.vulnerabilities or scanned.scan_error or scanned.skip_reason:
+        if (
+            (not scanned.vulnerabilities and not scanned.below_threshold_vulnerabilities)
+            or scanned.scan_error
+            or scanned.skip_reason
+        ):
             continue
         detail_name = f"{output_name}--{_trivy_image_output_slug(image_reference)}"
         detail_names.add(detail_name)
@@ -1214,6 +1222,7 @@ async def _process_trivy(
                 critical_count=scanned.critical_count,
                 vulnerabilities=scanned.vulnerabilities,
                 below_threshold=scanned.below_threshold,
+                below_threshold_vulnerabilities=scanned.below_threshold_vulnerabilities,
                 via_sbom=scanned.via_sbom,
             ),
         )
