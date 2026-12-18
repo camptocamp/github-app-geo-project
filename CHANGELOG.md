@@ -7,6 +7,10 @@
 - **Audit**: The container images reports now show the severity counts split between the vulnerabilities that have a known fix and all of them — `fixable: 11 critical, 73 high, 47 medium, 3 low; all: 11 critical, 76 high, 55 medium, 6 low` — on the `trivy-images-<branch>` summary and detail pages, on the `trivy-published-<branch>` pages and version lines, and on the `Trivy images` / `Trivy published images` lines of the transversal dashboard, replacing the sole count of the vulnerabilities below the display threshold.
 - **Audit**: The `trivy-images-<branch>` summary now links a detail page for the images whose only vulnerabilities are below the display threshold (badged `[no critical]`), and the detail pages (images and published images) list those vulnerabilities in a collapsed section; they were previously counted but had no details at all.
 
+### Removed
+
+- **Audit**: The `audit.trivy.image.ignore-unfixed` configuration option is removed: the container images reports now show the severity counts split between the fixable ones and all of them, and filtering the unfixed vulnerabilities at the scan would make both groups identical. The vulnerabilities without a fix are now always scanned and reported; repositories that set this key in `.github/ghci.yaml` must remove it, the configuration validation would otherwise reject the unknown key.
+
 ### Fixed
 
 - **Patch**: The open `ghci/patch/` pull requests are now matched exactly on the target branch: a branch like `prod-2-10-advance` that only shares a prefix with the target branch `prod-2-10` is no longer reused (and its pull request no longer receives commits based on the wrong branch), and a reusable pull request must also target the branch being patched.

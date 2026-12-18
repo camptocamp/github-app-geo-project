@@ -259,11 +259,6 @@ r""" Default value of the field path 'Trivy filesystem configuration files-no-fi
 
 
 
-IGNORE_UNFIXED_DEFAULT = False
-r""" Default value of the field path 'Trivy image configuration ignore-unfixed' """
-
-
-
 PIP_DRY_RUN_ARGUMENTS_DEFAULT: list[Any] = []
 r""" Default value of the field path 'Trivy filesystem configuration pip-install-arguments' """
 
@@ -486,12 +481,6 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     # | 
     # | default: critical
     'severity-threshold': "TrivyImageSeverityThreshold",
-    # | Ignore unfixed.
-    # | 
-    # | Do not report the vulnerabilities that have no fix yet
-    # | 
-    # | default: False
-    'ignore-unfixed': bool,
     # | Excluded applications.
     # | 
     # | List of regex patterns for application directory paths to exclude from the images scan

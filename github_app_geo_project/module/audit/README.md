@@ -306,7 +306,7 @@ errors and the URL of the version page, for every version publishing
 images through a `{version}` tag pattern, and the same (without URL) for the images reached only
 through floating tags. The dashboard renders this per-version data as one `Published N images` line
 per version. The scan shares the
-`trivy.image` configuration (and its `severity-threshold` / `ignore-unfixed` options) with the ArgoCD
+`trivy.image` configuration (and its `severity-threshold` option) with the ArgoCD
 container images scan; there is no separate configuration block.
 
 #### SBOM attestation scans

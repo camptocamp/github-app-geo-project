@@ -1038,7 +1038,6 @@ def _trivy_failure_reason(image: str, message: module_utils.Message | None) -> s
 async def scan_image(
     image: str,
     severity: str,
-    ignore_unfixed: bool,
     env: dict[str, str],
     cwd: anyio.Path,
 ) -> TrivyImage:
@@ -1049,7 +1048,8 @@ async def scan_image(
     at or above it are returned in ``vulnerabilities``, the ones below in
     ``below_threshold_vulnerabilities`` (with their counts in ``below_threshold``), so that a
     `[no vulnerability]` display is never the artifact of a filtered scan and the detail of
-    every finding stays reachable.
+    every finding stays reachable. The vulnerabilities without a fix are always reported, the
+    fixable/all breakdown of the counts requires them.
 
     When the image has a SBOM attestation signed by the GitHub organization owning its
     namespace, the (small) attestation is downloaded and scanned with ``trivy sbom``
@@ -1070,8 +1070,6 @@ async def scan_image(
         f"--severity={_TRIVY_ALL_SEVERITIES}",
         "--exit-code=0",
     ]
-    if ignore_unfixed:
-        arguments.append("--ignore-unfixed")
 
     sbom = await _fetch_sbom(image, env, cwd)
     via_sbom = sbom is not None
@@ -1225,10 +1223,6 @@ async def trivy_images(
         "severity-threshold",
         config.get("severity-threshold", configuration.TRIVY_IMAGE_SEVERITY_THRESHOLD_DEFAULT),
     )
-    ignore_unfixed = local_config.get(
-        "ignore-unfixed",
-        config.get("ignore-unfixed", configuration.IGNORE_UNFIXED_DEFAULT),
-    )
     excluded_apps = local_config.get(
         "excluded-apps",
         config.get("excluded-apps", configuration.EXCLUDED_APPLICATIONS_DEFAULT),
@@ -1278,7 +1272,7 @@ async def trivy_images(
                 access_error = await _ghcr_access_error(session, image, github_token)
                 if access_error:
                     return TrivyImage(image=image, scan_error=access_error)
-            return await scan_image(image, severity, ignore_unfixed, env, cwd)
+            return await scan_image(image, severity, env, cwd)
 
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -1552,10 +1546,6 @@ async def trivy_published_images(
         "severity-threshold",
         config.get("severity-threshold", configuration.TRIVY_IMAGE_SEVERITY_THRESHOLD_DEFAULT),
     )
-    ignore_unfixed = local_config.get(
-        "ignore-unfixed",
-        config.get("ignore-unfixed", configuration.IGNORE_UNFIXED_DEFAULT),
-    )
 
     publish_path = cwd / ".github" / "publish.yaml"
     if not await publish_path.exists():
@@ -1607,7 +1597,7 @@ async def trivy_published_images(
         async def _scan(key: tuple[str, str, str]) -> TrivyImage:
             host, path, digest = key
             async with semaphore:
-                return await scan_image(f"{host}/{path}@{digest}", severity, ignore_unfixed, env, cwd)
+                return await scan_image(f"{host}/{path}@{digest}", severity, env, cwd)
 
         scanned = await asyncio.gather(*(_scan(key) for key, _group in ordered))
     finally:

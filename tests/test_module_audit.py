@@ -5103,7 +5103,7 @@ async def test_trivy_published_images_groups_tags_by_digest() -> None:
                 return None, "not-published"
             return "sha256:d1", ""
 
-        async def fake_scan(image, _severity, _ignore_unfixed, _env, _cwd):
+        async def fake_scan(image, _severity, _env, _cwd):
             digest = image.split("@", 1)[1]
             if digest == "sha256:d1":
                 return audit_utils.TrivyImage(
@@ -5651,7 +5651,7 @@ async def test_scan_image_uses_the_sbom_when_attested() -> None:
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         result = await audit_utils.scan_image(
-            "ghcr.io/camptocamp/img@sha256:d1", "critical", False, {}, anyio.Path(".")
+            "ghcr.io/camptocamp/img@sha256:d1", "critical", {}, anyio.Path(".")
         )
 
     assert commands[1][:2] == ["trivy", "sbom"]
@@ -5673,7 +5673,7 @@ async def test_scan_image_falls_back_to_the_image() -> None:
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         result = await audit_utils.scan_image(
-            "docker.io/library/postgres:17", "critical", True, {}, anyio.Path(".")
+            "docker.io/library/postgres:17", "critical", {}, anyio.Path(".")
         )
 
     assert commands == [
@@ -5683,7 +5683,6 @@ async def test_scan_image_falls_back_to_the_image() -> None:
             "--format=json",
             "--severity=LOW,MEDIUM,HIGH,CRITICAL,UNKNOWN",
             "--exit-code=0",
-            "--ignore-unfixed",
             "docker.io/library/postgres:17",
         ]
     ]
@@ -5738,7 +5737,7 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         result = await audit_utils.scan_image(
-            "docker.io/library/postgres:17", "critical", False, {}, anyio.Path(".")
+            "docker.io/library/postgres:17", "critical", {}, anyio.Path(".")
         )
 
     assert commands[0] == [
@@ -5763,9 +5762,7 @@ async def test_scan_image_splits_vulnerabilities_on_the_threshold() -> None:
     assert not any(vuln.references for vuln in result.below_threshold_vulnerabilities)
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
-        result = await audit_utils.scan_image(
-            "docker.io/library/postgres:17", "medium", False, {}, anyio.Path(".")
-        )
+        result = await audit_utils.scan_image("docker.io/library/postgres:17", "medium", {}, anyio.Path("."))
 
     assert commands[1] == [
         "trivy",
@@ -5805,7 +5802,7 @@ async def test_scan_image_skips_unsupported_registry() -> None:
     mock_run = AsyncMock()
     with patch.object(module_utils, "run_timeout", mock_run):
         result = await audit_utils.scan_image(
-            "camptocamp.azurecr.io/gs/img:1", "critical", False, {}, anyio.Path(".")
+            "camptocamp.azurecr.io/gs/img:1", "critical", {}, anyio.Path(".")
         )
     mock_run.assert_not_awaited()
     assert result.scan_error == ""
@@ -5832,7 +5829,7 @@ async def test_scan_image_reports_the_trivy_failure_reason() -> None:
         return None, False, message
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
-        result = await audit_utils.scan_image(image, "critical", False, {}, anyio.Path("."))
+        result = await audit_utils.scan_image(image, "critical", {}, anyio.Path("."))
 
     assert result.scan_error == (
         f"Failed to scan the image `{image}`: image scan error: scan error: failed to initialize source: "
@@ -5851,9 +5848,7 @@ async def test_scan_image_reports_the_timeout() -> None:
         return None, False, message
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
-        result = await audit_utils.scan_image(
-            "docker.io/library/img:1", "critical", False, {}, anyio.Path(".")
-        )
+        result = await audit_utils.scan_image("docker.io/library/img:1", "critical", {}, anyio.Path("."))
 
     assert result.scan_error == "Failed to scan the image `docker.io/library/img:1`: timeout"
 
@@ -5868,9 +5863,7 @@ async def test_scan_image_failure_without_message() -> None:
         return None, False, None
 
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
-        result = await audit_utils.scan_image(
-            "docker.io/library/img:1", "critical", False, {}, anyio.Path(".")
-        )
+        result = await audit_utils.scan_image("docker.io/library/img:1", "critical", {}, anyio.Path("."))
 
     assert result.scan_error == "Failed to scan the image `docker.io/library/img:1`"
 
@@ -6036,7 +6029,7 @@ async def test_scan_image_serializes_the_image_pulls() -> None:
     with patch.object(module_utils, "run_timeout", side_effect=fake_run_timeout):
         await asyncio.gather(
             *(
-                audit_utils.scan_image(f"docker.io/library/img{i}:1", "critical", False, {}, anyio.Path("."))
+                audit_utils.scan_image(f"docker.io/library/img{i}:1", "critical", {}, anyio.Path("."))
                 for i in range(4)
             )
         )
