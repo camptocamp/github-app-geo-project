@@ -569,6 +569,11 @@ class TrivyImage(BaseModel):
     """Number of vulnerabilities below the configured severity threshold."""
     vulnerabilities: list[TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
+    below_threshold_vulnerabilities: list[TrivyVulnerability] = []
+    """
+    The full vulnerabilities below the configured severity threshold, with the references dropped
+    (never displayed) to keep the per-image detail pages bounded when there are hundreds of them.
+    """
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     skip_reason: str = ""
@@ -624,6 +629,11 @@ class TrivyPublishedImage(BaseModel):
     """Number of vulnerabilities below the configured severity threshold."""
     vulnerabilities: list[TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
+    below_threshold_vulnerabilities: list[TrivyVulnerability] = []
+    """
+    The full vulnerabilities below the configured severity threshold, with the references dropped
+    (never displayed) to keep the per-version detail pages bounded when there are hundreds of them.
+    """
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     via_sbom: bool = False
@@ -981,8 +991,10 @@ async def scan_image(
     Scan a single container image with Trivy and return the reported vulnerabilities.
 
     All the severities are scanned, ``severity`` is the display threshold: the vulnerabilities
-    at or above it are returned in full, the ones below are only counted (``below_threshold``)
-    so that a `[no vulnerability]` display is never the artifact of a filtered scan.
+    at or above it are returned in ``vulnerabilities``, the ones below in
+    ``below_threshold_vulnerabilities`` (with their counts in ``below_threshold``), so that a
+    `[no vulnerability]` display is never the artifact of a filtered scan and the detail of
+    every finding stays reachable.
 
     When the image has a SBOM attestation signed by the GitHub organization owning its
     namespace, the (small) attestation is downloaded and scanned with ``trivy sbom``
@@ -1048,17 +1060,23 @@ async def scan_image(
     if not success or stdout is None:
         return TrivyImage(image=image, scan_error=_trivy_failure_reason(image, message))
     # The `--severity` argument requests every severity so that the ones below the display
-    # threshold are counted and displayed, the full details are only kept at or above it.
+    # threshold are counted and displayed, the full details are kept for both parts of the
+    # split (the below-threshold ones without their references, never displayed).
     min_severity = SEVERITY_ORDER.get(severity, SEVERITY_ORDER["critical"])
     parsed = _parse_trivy_report(stdout)
-    vulnerabilities = [vuln for vuln in parsed if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity]
-    vulnerabilities.sort(key=_trivy_image_vulnerability_sort_key)
+    vulnerabilities: list[TrivyVulnerability] = []
+    below_threshold_vulnerabilities: list[TrivyVulnerability] = []
     severity_counts: dict[str, int] = {}
     below_counts: dict[str, int] = {}
     for vuln in parsed:
         severity_counts[vuln.severity] = severity_counts.get(vuln.severity, 0) + 1
-        if SEVERITY_ORDER.get(vuln.severity, 0) < min_severity:
+        if SEVERITY_ORDER.get(vuln.severity, 0) >= min_severity:
+            vulnerabilities.append(vuln)
+        else:
             below_counts[vuln.severity] = below_counts.get(vuln.severity, 0) + 1
+            below_threshold_vulnerabilities.append(vuln.model_copy(update={"references": []}))
+    vulnerabilities.sort(key=_trivy_image_vulnerability_sort_key)
+    below_threshold_vulnerabilities.sort(key=_trivy_image_vulnerability_sort_key)
     below_threshold = ", ".join(f"{number} {name}" for name, number in sorted_severity_counts(below_counts))
     return TrivyImage(
         image=image,
@@ -1067,6 +1085,7 @@ async def scan_image(
         below_threshold=below_threshold,
         below_threshold_count=sum(below_counts.values()),
         vulnerabilities=vulnerabilities,
+        below_threshold_vulnerabilities=below_threshold_vulnerabilities,
         via_sbom=via_sbom,
     )
 
@@ -1545,6 +1564,7 @@ async def trivy_published_images(
                 below_threshold=result.below_threshold,
                 below_threshold_count=result.below_threshold_count,
                 vulnerabilities=result.vulnerabilities,
+                below_threshold_vulnerabilities=result.below_threshold_vulnerabilities,
                 scan_error=result.scan_error,
                 via_sbom=result.via_sbom,
             )

@@ -22,6 +22,27 @@
   }
 </style>
 <!---->
+{% macro vulnerability_list(vulnerabilities) %}
+<ul>
+  {% for vuln in vulnerabilities %}
+  <li>
+    <span class="audit-severity-{{ vuln.severity }}">[{{ vuln.severity | upper }}]</span>
+    {{ vuln.package }}@{{ vuln.installed_version }}: {% if vuln.cve.startswith('CVE-') %}
+    <a href="https://nvd.nist.gov/vuln/detail/{{ vuln.cve }}">{{ vuln.cve }}</a>
+    {% else %} {{ vuln.cve }} {% endif %}
+    <!---->
+    {% if vuln.title %}&nbsp;&ndash;&nbsp;{{ vuln.title }}{% endif %}
+    <!---->
+    {% if vuln.fixed_version %}
+    <span class="audit-fixed-in">[Fixed in: {{ vuln.fixed_version }}]</span>
+    {% else %}
+    <span class="audit-fixed-in">[No fix available]</span>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+<!---->
 {% if renderer_data %}
 <h2><code>{{ renderer_data['image'] }}</code></h2>
 <p class="audit-image-count">
@@ -52,23 +73,19 @@
   {% endif %}
 </p>
 <!---->
-<ul>
-  {% for vuln in renderer_data['vulnerabilities'] %}
-  <li>
-    <span class="audit-severity-{{ vuln.severity }}">[{{ vuln.severity | upper }}]</span>
-    {{ vuln.package }}@{{ vuln.installed_version }}: {% if vuln.cve.startswith('CVE-') %}
-    <a href="https://nvd.nist.gov/vuln/detail/{{ vuln.cve }}">{{ vuln.cve }}</a>
-    {% else %} {{ vuln.cve }} {% endif %}
-    <!---->
-    {% if vuln.title %}&nbsp;&ndash;&nbsp;{{ vuln.title }}{% endif %}
-    <!---->
-    {% if vuln.fixed_version %}
-    <span class="audit-fixed-in">[Fixed in: {{ vuln.fixed_version }}]</span>
-    {% else %}
-    <span class="audit-fixed-in">[No fix available]</span>
-    {% endif %}
-  </li>
-  {% endfor %}
-</ul>
+{% if renderer_data['vulnerabilities'] %} {{ vulnerability_list(renderer_data['vulnerabilities']) }} {% endif
+%}
+<!---->
+{% if renderer_data['below_threshold_vulnerabilities'] %}
+<details>
+  <summary>
+    <small class="audit-image-count"
+      >{{ renderer_data['below_threshold'] }} below the display threshold</small
+    >
+  </summary>
+  <!---->
+  {{ vulnerability_list(renderer_data['below_threshold_vulnerabilities']) }}
+</details>
+{% endif %}
 <!---->
 {% endif %}

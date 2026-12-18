@@ -482,7 +482,7 @@ TrivyImageConfiguration = TypedDict('TrivyImageConfiguration', {
     'app-structure': "ApplicationDirectoryStructure",
     # | Trivy image severity threshold.
     # | 
-    # | Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)
+    # | Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed, and detailed in a collapsed section of the image detail pages (low, medium, high, critical)
     # | 
     # | default: critical
     'severity-threshold': "TrivyImageSeverityThreshold",
@@ -513,7 +513,7 @@ TrivyImageSeverityThreshold = Literal['low'] | Literal['medium'] | Literal['high
 r"""
 Trivy image severity threshold.
 
-Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed but not stored (low, medium, high, critical)
+Minimum severity level to list on the container images output pages, the vulnerabilities below are counted and displayed, and detailed in a collapsed section of the image detail pages (low, medium, high, critical)
 
 default: critical
 """
