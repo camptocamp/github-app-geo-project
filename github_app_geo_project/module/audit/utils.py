@@ -1565,9 +1565,12 @@ async def trivy_published_images(
     timeout = aiohttp.ClientTimeout(total=_TIMEOUT_REGISTRY.total_seconds())
 
     # Resolve every tag to its digest and group the tags that share the same manifest.
+    # A tag whose digest cannot be resolved is kept as an empty-digest image with its scan
+    # error, so that the version pages and summaries display and count the failure.
     digests: dict[tuple[str, str, str], dict[str, Any]] = {}
     not_published: list[str] = []
     resolve_errors: list[str] = []
+    failed: list[TrivyPublishedImage] = []
     async with aiohttp.ClientSession(timeout=timeout) as session:
         for ref, ref_versions in sorted(refs.items()):
             display = f"{ref.host}/{ref.path}:{ref.tag}"
@@ -1578,6 +1581,15 @@ async def trivy_published_images(
                 else:
                     _LOGGER.warning("Could not resolve the digest of %s: %s", display, error)
                     resolve_errors.append(f"{display} ({error})")
+                    failed.append(
+                        TrivyPublishedImage(
+                            repository=f"{ref.host}/{ref.path}",
+                            digest="",
+                            tags=[ref.tag],
+                            versions=sorted(ref_versions),
+                            scan_error=f"Could not resolve the digest of the tag `{ref.tag}`: {error}",
+                        )
+                    )
                 continue
             group = digests.setdefault((ref.host, ref.path, digest), {"tags": set(), "versions": set()})
             group["tags"].add(ref.tag)
@@ -1637,16 +1649,18 @@ async def trivy_published_images(
         )
         messages[-1].title = "Published tags whose digest could not be resolved"
 
-    # A tag whose digest could not be resolved never reaches the scan but is a scan error:
-    # a lookup where nothing was resolved must not be presented as a clean scan
-    scan_errors = sum(1 for result in scanned if result.scan_error) + len(resolve_errors)
+    # The failed references are displayed with the scanned images, but are not digests
+    images.extend(failed)
+    # A failed scan of a resolved digest, and a tag whose digest could not be resolved, are
+    # scan errors: a lookup where nothing was resolved must not be presented as a clean scan
+    scan_errors = sum(1 for image in images if image.scan_error)
     critical_total = sum(result.critical_count for result in scanned)
     severity_total = sum_severity_counts(result.severity_counts for result in scanned)
     fixable_total = sum_severity_counts(result.fixable_counts for result in scanned)
     report = TrivyPublishedReport(
         branch=branch,
         images=images,
-        image_count=len(images),
+        image_count=len(digests),
         tag_count=len(refs),
         critical_total=critical_total,
         severity_total=severity_total,

@@ -219,9 +219,10 @@ worker pods**:
   output over the local daemon errors.
 - The scan errors of the report count the images that failed to scan, the applications whose Helm
   chart failed to render and, for the published images, the tags whose digest could not be
-  resolved (tags that are simply not published yet are skipped, not counted). The job is in error
-  when nothing was scanned successfully, and a report with scan errors is never displayed as
-  `no vulnerabilities`.
+  resolved (tags that are simply not published yet are skipped, not counted). A tag that cannot be
+  resolved is displayed with its error badge on the pages of the versions that publish it, and
+  counted in their per-version summaries. The job is in error when nothing was scanned
+  successfully, and a report with scan errors is never displayed as `no vulnerabilities`.
 - The image scans prefer the **SBOM attestation** over pulling the image (see
   [SBOM attestation scans](#sbom-attestation-scans)).
 - The Trivy database cache is written to `/var/www/.cache/trivy` (the same writable directory

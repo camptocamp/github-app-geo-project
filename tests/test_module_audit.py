@@ -21,7 +21,7 @@ import pytest
 import yaml
 from multi_repo_automation.editor import JSON5List
 
-from github_app_geo_project import module
+from github_app_geo_project import models, module
 from github_app_geo_project.module import utils as module_utils
 from github_app_geo_project.module.audit import (
     _PRIORITY_TRIVY_FILESYSTEM,
@@ -6300,6 +6300,65 @@ async def test_process_trivy_all_render_failed_is_not_clean() -> None:
 
 
 @pytest.mark.asyncio
+async def test_process_trivy_skipped_images_are_not_successful_scans() -> None:
+    """Skipped images (unsupported registry) do not count as scanned successfully for the status."""
+    context = Mock()
+    context.module_event_data = _EventData(type="trivy", version="main")
+    context.module_config = {}
+    context.github_project = Mock()
+    context.github_project.owner = "camptocamp"
+    context.github_project.repository = "argocd-gs-gmf-apps"
+    context.github_project.token = "tok"
+    context.service_url = "https://example.com/"
+    context.job_id = 99
+    context.session = Mock()
+    context.session.execute = AsyncMock(return_value=Mock(scalars=Mock(return_value=[])))
+    context.session.delete = AsyncMock()
+    context.session.commit = AsyncMock()
+
+    report = audit_utils.TrivyReport(
+        branch="main",
+        applications=[
+            audit_utils.TrivyApplication(
+                application="apps/int/demo/failed",
+                images=[audit_utils.TrivyImage(image="", scan_error="Helm template failed")],
+            ),
+            audit_utils.TrivyApplication(
+                application="apps/int/demo/skipped",
+                images=[
+                    audit_utils.TrivyImage(
+                        image="camptocamp.azurecr.io/gs/img:1",
+                        skip_reason=(
+                            "The registry `camptocamp.azurecr.io` is not supported, the image was not scanned"
+                        ),
+                    )
+                ],
+            ),
+        ],
+        image_count=1,
+        scan_errors=1,
+    )
+    issue_check = module_utils.DashboardIssue("")
+    intermediate_status = _IntermediateStatus(status=_TransversalStatusRepo())
+    with tempfile.TemporaryDirectory() as tmpdirname:
+        mock_cm = _make_worktree_mock(Path(tmpdirname))
+        with (
+            patch(
+                "github_app_geo_project.module.audit.module_utils.GIT_WORKTREE_CACHE.working_tree",
+                return_value=mock_cm,
+            ),
+            patch.object(audit_utils, "trivy_images", new=AsyncMock(return_value=(report, []))),
+            patch("github_app_geo_project.module.audit.module_utils.add_output", new=AsyncMock()),
+        ):
+            short_message, success = await _process_trivy(context, issue_check, intermediate_status)
+
+    assert success is False
+    assert short_message == ["2 applications, 1 images, 1 scan error(s)"]
+    entry = intermediate_status.status.types["Trivy images main"]
+    assert entry.status == "error"
+
+
+@pytest.mark.asyncio
 async def test_trivy_published_images_resolve_failures_count_as_scan_errors() -> None:
     """Tags whose digest cannot be resolved count as scan errors of the report."""
     with tempfile.TemporaryDirectory() as tmpdirname:
@@ -6333,6 +6392,14 @@ async def test_trivy_published_images_resolve_failures_count_as_scan_errors() ->
     assert report.scan_errors == 3
     assert report.counts == ""
     mock_scan.assert_not_awaited()
+    # The failed references are reported with their versions, the floating ones without
+    failed = {(image.digest, tuple(image.tags), tuple(image.versions)) for image in report.images}
+    assert failed == {
+        ("", ("1.0",), ("1.0",)),
+        ("", ("2.0",), ("2.0",)),
+        ("", ("latest",), ()),
+    }
+    assert all(image.scan_error.startswith("Could not resolve the digest") for image in report.images)
 
 
 @pytest.mark.asyncio
@@ -6357,9 +6424,24 @@ async def test_process_trivy_published_all_resolve_failed_is_not_clean() -> None
 
     report = audit_utils.TrivyPublishedReport(
         branch="main",
-        images=[],
+        images=[
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/img",
+                digest="",
+                tags=["1.0"],
+                versions=["1.0"],
+                scan_error="Could not resolve the digest of the tag `1.0`: registry error 403",
+            ),
+            audit_utils.TrivyPublishedImage(
+                repository="ghcr.io/camptocamp/other",
+                digest="",
+                tags=["main"],
+                versions=["main"],
+                scan_error="Could not resolve the digest of the tag `main`: registry error 403",
+            ),
+        ],
         image_count=0,
-        tag_count=3,
+        tag_count=2,
         counts="",
         scan_errors=2,
     )
@@ -6386,11 +6468,22 @@ async def test_process_trivy_published_all_resolve_failed_is_not_clean() -> None
             )
 
     assert success is False
-    assert short_message == ["0 images (3 tags), 2 scan error(s)"]
-    assert mock_add_output.await_count == 1
+    assert short_message == ["0 images (2 tags), 2 scan error(s)"]
+    # One detail page per version (with its own scan error), then the aggregate page
+    assert mock_add_output.await_count == 3
+    detail_1_0, detail_main, _summary_call = mock_add_output.await_args_list
+    assert detail_1_0.kwargs["status"] is models.OutputStatus.ERROR
+    assert detail_1_0.kwargs["renderer_data"].scan_errors == 1
+    assert detail_1_0.kwargs["renderer_data"].image_count == 0
+    assert detail_main.kwargs["renderer_data"].scan_errors == 1
     entry = intermediate_status.status.types["Trivy published images main"]
     assert entry.status == "error"
     assert [part.text for part in entry.summary_parts] == [
-        "0 images (3 tags)",
+        "0 images (2 tags)",
         "2 scan error(s)",
     ]
+    # The failed resolutions are attributed to their versions on the per-version summaries
+    assert {
+        version: (summary.image_count, summary.scan_errors)
+        for version, summary in entry.published_per_version.items()
+    } == {"1.0": (0, 1), "main": (0, 1)}

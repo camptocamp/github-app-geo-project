@@ -1184,10 +1184,16 @@ async def _process_trivy(
         for message in messages:
             _LOGGER.info(message)
 
-    # An image that could not be scanned, and a chart that failed to render, are errors of the
-    # scan itself, not vulnerabilities: the job is in error only when nothing was scanned
-    # successfully (every discovered image failed, or no image could be discovered at all).
-    scanned_images = {image.image for app in report.applications for image in app.images if image.image}
+    # An image that could not be scanned, a chart that failed to render, are errors of the scan
+    # itself, not vulnerabilities: the job is in error only when nothing was scanned successfully
+    # (every discovered image failed, or no image could be discovered at all). Images of the
+    # unsupported registries are skipped, not scanned: they are not a success either.
+    scanned_images = {
+        image.image
+        for app in report.applications
+        for image in app.images
+        if image.image and not image.skip_reason
+    }
     failed_images = {
         image.image for app in report.applications for image in app.images if image.image and image.scan_error
     }
@@ -1334,7 +1340,9 @@ def _published_per_version_summaries(
     Split the published images scan into a summary per version and the floating-only images.
 
     An image published for several versions is counted in each of them; an image only reached
-    through floating tags (attributed to no version) is counted in the shared summary.
+    through floating tags (attributed to no version) is counted in the shared summary. A tag
+    whose digest failed to resolve (an empty-digest image) carries no version, or one version,
+    or several: it counts as a scan error of its targets, not as an image.
     """
     per_version: dict[str, _PublishedVersionSummary] = {}
     shared = _PublishedVersionSummary()
@@ -1345,14 +1353,16 @@ def _published_per_version_summaries(
         # Legacy scan results (and test fixtures) may carry only the threshold-filtered count.
         counts = image.severity_counts or ({"critical": image.critical_count} if image.critical_count else {})
         for target in targets:
-            target.image_count += 1
+            if image.digest:
+                target.image_count += 1
             for severity, count in counts.items():
                 target.severity_counts[severity] = target.severity_counts.get(severity, 0) + count
             for severity, count in image.fixable_counts.items():
                 target.fixable_counts[severity] = target.fixable_counts.get(severity, 0) + count
             if image.scan_error:
                 target.scan_errors += 1
-    return per_version, shared if shared.image_count else None
+    has_shared = bool(shared.image_count or shared.scan_errors)
+    return per_version, shared if has_shared else None
 
 
 def _published_dashboard_counts(
@@ -1463,7 +1473,7 @@ async def _process_trivy_published(
     # An image that could not be scanned, and a tag whose digest could not be resolved, are
     # errors of the scan itself, not vulnerabilities: the job is in error when nothing was
     # scanned successfully, every scanned image failed or no tag resolved at all.
-    failed_scanned = sum(1 for image in report.images if image.scan_error)
+    failed_scanned = sum(1 for image in report.images if image.digest and image.scan_error)
     fatal = report.scan_errors > 0 and report.image_count == failed_scanned
     success = not fatal
 
@@ -1499,7 +1509,7 @@ async def _process_trivy_published(
                 version=version,
                 summary_output_name=output_name,
                 images=version_images,
-                image_count=len(version_images),
+                image_count=sum(1 for image in version_images if image.digest),
                 tag_count=sum(len(image.tags) for image in version_images),
                 critical_total=sum(image.critical_count for image in version_images),
                 severity_total=version_summary.severity_counts,
