@@ -239,7 +239,9 @@ of the page, without their references (never displayed) to keep the page bounded
 number of applications referencing it, so the page size no longer grows with the product of the
 applications and their vulnerabilities. The detail pages of the images that have no more
 vulnerability are removed at the end of each run. The page headers list the same `fixable/all`
-breakdown across the distinct scanned images. The transversal status gets a
+breakdown across the distinct scanned images. The stored outputs are re-rendered with the current
+template, so outputs saved before the breakdown are displayed with the previous `below the display
+threshold` texts until the next scan regenerates them. The transversal status gets a
 `Trivy images <branch>` entry summarizing the scan (`N applications, M images, fixable: …; all: …`)
 with its fixable/total severity counts, displayed on the transversal dashboard overview.
 

@@ -1286,7 +1286,10 @@ async def _process_trivy(
         renderer_data=summary_data,
     )
 
-    summary = f"{len(report.applications)} applications, {report.image_count} images, {report.counts or 'no vulnerabilities'}"
+    summary = f"{len(report.applications)} applications, {report.image_count} images"
+    # A scan whose every image failed to scan has no reported vulnerability yet is not clean
+    if report.counts or not report.scan_errors:
+        summary += f", {report.counts or 'no vulnerabilities'}"
     if report.scan_errors:
         summary += f", {report.scan_errors} scan error(s)"
     short_message = [summary]
@@ -1294,7 +1297,7 @@ async def _process_trivy(
         _TransversalStatusPart(text=f"{len(report.applications)} applications"),
         _TransversalStatusPart(text=f"{report.image_count} images"),
     ]
-    if not report.severity_total:
+    if not report.severity_total and not report.scan_errors:
         summary_parts.append(_TransversalStatusPart(text="no vulnerabilities", severity="none"))
     if report.scan_errors:
         summary_parts.append(
@@ -1357,7 +1360,8 @@ def _published_dashboard_counts(
 
     When vulnerabilities are reported, the counts are carried by the `vulnerabilities` structure
     (like the code audit lines) and the parts keep only the scan errors; when the summary is
-    clean, the parts carry the `no vulnerabilities` text.
+    clean, the parts carry the `no vulnerabilities` text, but not when the scan failed: a version
+    whose every image failed to scan has no reported vulnerability yet is not clean.
     """
     vulnerabilities = (
         _dashboard_vulnerabilities(
@@ -1367,7 +1371,7 @@ def _published_dashboard_counts(
         else None
     )
     parts: list[_DashboardSummaryPart] = []
-    if not severity_counts:
+    if not severity_counts and not scan_errors:
         parts.append(_DashboardSummaryPart(text="no vulnerabilities", css_class="audit-severity-none"))
     if scan_errors:
         parts.append(
@@ -1540,16 +1544,17 @@ async def _process_trivy_published(
         renderer_data=aggregate_data,
     )
 
-    summary = (
-        f"{report.image_count} images ({report.tag_count} tags), {report.counts or 'no vulnerabilities'}"
-    )
+    summary = f"{report.image_count} images ({report.tag_count} tags)"
+    # A scan whose every image failed to scan has no reported vulnerability yet is not clean
+    if report.counts or not report.scan_errors:
+        summary += f", {report.counts or 'no vulnerabilities'}"
     if report.scan_errors:
         summary += f", {report.scan_errors} scan error(s)"
     short_message = [summary]
     summary_parts = [
         _TransversalStatusPart(text=f"{report.image_count} images ({report.tag_count} tags)"),
     ]
-    if not report.severity_total:
+    if not report.severity_total and not report.scan_errors:
         summary_parts.append(_TransversalStatusPart(text="no vulnerabilities", severity="none"))
     if report.scan_errors:
         summary_parts.append(
