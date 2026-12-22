@@ -78,13 +78,7 @@ _PRIORITY_TRIVY_PUBLISHED = module.PRIORITY_CRON + 5
 _PRIORITY_TRIVY_FILESYSTEM = module.PRIORITY_CRON + 6
 """Priority of the audit `trivy-filesystem` jobs (serialized by `_TRIVY_LOCK`)."""
 
-_SUMMARY_CLASSES = {
-    "critical": "audit-severity-critical",
-    "high": "audit-severity-high",
-    "medium": "audit-severity-medium",
-    "low": "audit-severity-low",
-    "none": "audit-severity-none",
-}
+_SUMMARY_CLASSES = audit_utils.SEVERITY_SUMMARY_CLASSES
 """Severity CSS classes of the transversal dashboard summary parts, by vulnerability severity."""
 
 
@@ -226,12 +220,8 @@ class _DashboardSummaryPart(TypedDict):
     """The CSS classes colorizing the part, empty for a neutral part."""
 
 
-class _DashboardVulnerabilities(TypedDict):
-    """The fixable and total severity counts rendered as colored dashboard parts."""
-
-    fixable: list[_DashboardSummaryPart]
-    total: list[_DashboardSummaryPart]
-    """The parts of all the vulnerabilities, dimmed on the page."""
+_DashboardVulnerabilities = audit_utils.SeveritySummaryGroups
+"""The fixable and total severity counts rendered as colored dashboard parts."""
 
 
 def _dashboard_vulnerabilities(
@@ -240,22 +230,7 @@ def _dashboard_vulnerabilities(
     """Convert the stored severity counts into the colored parts of the dashboard summary."""
     if vulnerabilities is None:
         return None
-
-    def parts(counts: dict[str, int], muted: bool) -> list[_DashboardSummaryPart]:
-        result: list[_DashboardSummaryPart] = []
-        for severity, number in audit_utils.sorted_severity_counts(counts):
-            if not number:
-                continue
-            css_class = _SUMMARY_CLASSES.get(severity, "")
-            if muted:
-                css_class = f"{css_class} audit-muted".strip()
-            result.append(_DashboardSummaryPart(text=f"{number} {severity}", css_class=css_class))
-        return result
-
-    return _DashboardVulnerabilities(
-        fixable=parts(vulnerabilities.fixable, muted=False),
-        total=parts(vulnerabilities.total, muted=True),
-    )
+    return audit_utils.severity_summary_parts(vulnerabilities.fixable, vulnerabilities.total)
 
 
 class _DashboardBranchRow(TypedDict):
@@ -1069,6 +1044,8 @@ class _TrivySummaryImage(BaseModel):
     """Number of vulnerabilities at or above the configured severity threshold."""
     counts: str = ""
     """The `fixable: …; all: …` summary of the severity counts, empty when the scan is clean."""
+    counts_parts: audit_utils.SeveritySummaryGroups | None = None
+    """The severity counts as colored parts, `None` when the scan is clean."""
     scan_error: str = ""
     """The scan failure reason, empty when the image was scanned successfully."""
     skip_reason: str = ""
@@ -1099,6 +1076,8 @@ class _TrivyImagesSummary(BaseModel):
     """Total number of reported vulnerabilities across the distinct scanned images."""
     counts: str = ""
     """The `fixable: …; all: …` summary of the total severity counts, empty when the scan is clean."""
+    counts_parts: audit_utils.SeveritySummaryGroups | None = None
+    """The total severity counts as colored parts, `None` when the scan is clean."""
     below_threshold_total: int = 0
     """Total number of vulnerabilities below the display threshold across the distinct scanned images."""
     scan_errors: int = 0
@@ -1119,6 +1098,8 @@ class _TrivyImageDetail(BaseModel):
     """Number of vulnerabilities at or above the configured severity threshold."""
     counts: str = ""
     """The `fixable: …; all: …` summary of the severity counts, empty when the scan is clean."""
+    counts_parts: audit_utils.SeveritySummaryGroups | None = None
+    """The severity counts as colored parts, `None` when the scan is clean."""
     vulnerabilities: list[audit_utils.TrivyVulnerability] = []
     """The reported vulnerabilities at or above the configured severity threshold."""
     below_threshold: str = ""
@@ -1241,6 +1222,7 @@ async def _process_trivy(
                 applications=sorted(applications),
                 critical_count=scanned.critical_count,
                 counts=scanned.counts,
+                counts_parts=scanned.counts_parts,
                 vulnerabilities=scanned.vulnerabilities,
                 below_threshold=scanned.below_threshold,
                 below_threshold_vulnerabilities=scanned.below_threshold_vulnerabilities,
@@ -1275,6 +1257,7 @@ async def _process_trivy(
                         else "",
                         critical_count=image.critical_count,
                         counts=image.counts,
+                        counts_parts=image.counts_parts,
                         scan_error=image.scan_error,
                         skip_reason=image.skip_reason,
                         via_sbom=image.via_sbom,
@@ -1288,6 +1271,7 @@ async def _process_trivy(
         image_count=report.image_count,
         critical_total=report.critical_total,
         counts=report.counts,
+        counts_parts=report.counts_parts,
         below_threshold_total=report.below_threshold_total,
         scan_errors=report.scan_errors,
     )
@@ -1424,6 +1408,8 @@ class _PublishedVersionLink(TypedDict):
     image_count: int
     counts: str
     """The `fixable: …; all: …` summary of the version severity counts, empty when the version is clean."""
+    counts_parts: audit_utils.SeveritySummaryGroups | None
+    """The version severity counts as colored parts, `None` when the version is clean."""
     scan_errors: int
     """Number of images of the version that could not be scanned or resolved."""
 
@@ -1506,6 +1492,14 @@ async def _process_trivy_published(
             version_summary.fixable_counts,
             version_summary.severity_counts,
         )
+        version_parts = (
+            audit_utils.severity_summary_parts(
+                version_summary.fixable_counts,
+                version_summary.severity_counts,
+            )
+            if version_counts
+            else None
+        )
         detail_name = f"{output_name}--{_published_version_output_slug(version)}"
         detail_names.add(detail_name)
         await module_utils.add_output(
@@ -1527,6 +1521,7 @@ async def _process_trivy_published(
                 severity_total=version_summary.severity_counts,
                 fixable_total=version_summary.fixable_counts,
                 counts=version_counts,
+                counts_parts=version_parts,
                 below_threshold_total=sum(image.below_threshold_count for image in version_images),
                 scan_errors=version_scan_errors,
             ),
@@ -1541,6 +1536,7 @@ async def _process_trivy_published(
                 output_name=detail_name,
                 image_count=version_summary.image_count,
                 counts=version_counts,
+                counts_parts=version_parts,
                 scan_errors=version_summary.scan_errors,
             )
         )

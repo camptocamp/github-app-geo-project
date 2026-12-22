@@ -239,7 +239,8 @@ container images it uses with, for each image, its count of vulnerabilities at o
 vulnerabilities by severity, counting all the scanned severities: the vulnerabilities for which
 Trivy knows a fixed version, then all of them — for example `fixable: 1 critical, 73 high; all: 26
 critical, 499 high, 1094 medium, 861 low` —, the `fixable` group omitted when no vulnerability has
-a fix. Each image with at least one vulnerability, at or below the threshold, gets a link to a **detail**
+a fix, colored per severity like on the transversal dashboard (the `all` group dimmed). Each image
+with at least one vulnerability, at or below the threshold, gets a link to a **detail**
 page `/output/<owner>/<repository>/trivy-images-<branch>--<image slug>` — the image reference
 lower-cased, non-alphanumeric characters replaced by `-`, suffixed with a short hash of the reference
 for uniqueness — listing its full vulnerabilities (CVE, package, installed version, fixed version,

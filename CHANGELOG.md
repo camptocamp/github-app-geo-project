@@ -7,6 +7,10 @@
 - **Audit**: The container images reports now show the severity counts split between the vulnerabilities that have a known fix and all of them — `fixable: 11 critical, 73 high, 47 medium, 3 low; all: 11 critical, 76 high, 55 medium, 6 low` — on the `trivy-images-<branch>` summary and detail pages, on the `trivy-published-<branch>` pages and version lines, and on the `Trivy images` / `Trivy published images` lines of the transversal dashboard, replacing the sole count of the vulnerabilities below the display threshold. A scan whose every image failed to scan, to render or to resolve is never displayed as clean, and each published version line of the dashboard carries the error status of its own version.
 - **Audit**: The `trivy-images-<branch>` summary now links a detail page for the images whose only vulnerabilities are below the display threshold (badged `[no critical]`), and the detail pages (images and published images) list those vulnerabilities in a collapsed section; they were previously counted but had no details at all.
 
+### Changed
+
+- **Audit**: The `fixable: …; all: …` severity counts of the `trivy-images-<branch>` summary and detail pages, and of the `trivy-published-<branch>` pages and version lines, are now colored by severity like on the transversal dashboard (the `all` group dimmed), instead of being displayed as one gray text.
+
 ### Removed
 
 - **Audit**: The `audit.trivy.image.ignore-unfixed` configuration option is removed: the container images reports now show the severity counts split between the fixable ones and all of them, and filtering the unfixed vulnerabilities at the scan would make both groups identical. The vulnerabilities without a fix are now always scanned and reported; repositories that set this key in `.github/ghci.yaml` must remove it, the configuration validation would otherwise reject the unknown key.
