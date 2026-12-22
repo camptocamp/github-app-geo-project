@@ -15,7 +15,7 @@ import urllib.parse
 from collections.abc import Iterable
 from pathlib import Path
 from textwrap import dedent
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple, TypedDict, cast
 
 import aiohttp
 import anyio
@@ -183,6 +183,58 @@ def format_image_severity_counts(fixable: dict[str, int], total: dict[str, int])
     if total_group:
         groups.append(f"all: {total_group}")
     return "; ".join(groups)
+
+
+SEVERITY_SUMMARY_CLASSES = {
+    "critical": "audit-severity-critical",
+    "high": "audit-severity-high",
+    "medium": "audit-severity-medium",
+    "low": "audit-severity-low",
+    "none": "audit-severity-none",
+}
+"""Severity CSS classes of the vulnerability summary parts, by vulnerability severity."""
+
+
+class SeveritySummaryPart(TypedDict):
+    """One part of a severity counts summary rendered with the color of its severity."""
+
+    text: str
+    css_class: str
+    """The CSS classes colorizing the part, empty for a neutral part."""
+
+
+class SeveritySummaryGroups(TypedDict):
+    """The fixable and total severity counts rendered as colored parts."""
+
+    fixable: list[SeveritySummaryPart]
+    total: list[SeveritySummaryPart]
+    """The parts of all the vulnerabilities, dimmed on the page."""
+
+
+def severity_summary_parts(fixable: dict[str, int], total: dict[str, int]) -> SeveritySummaryGroups:
+    """
+    Build the colored parts of the `fixable: …; all: …` severity counts summary.
+
+    One part per non-zero severity count, ordered by decreasing severity and colored by
+    severity; the parts of the total group are dimmed (`audit-muted`), as on the transversal
+    dashboard. The `unknown` severity has no color.
+    """
+
+    def parts(counts: dict[str, int], muted: bool) -> list[SeveritySummaryPart]:
+        result: list[SeveritySummaryPart] = []
+        for severity, number in sorted_severity_counts(counts):
+            if not number:
+                continue
+            css_class = SEVERITY_SUMMARY_CLASSES.get(severity, "")
+            if muted:
+                css_class = f"{css_class} audit-muted".strip()
+            result.append(SeveritySummaryPart(text=f"{number} {severity}", css_class=css_class))
+        return result
+
+    return SeveritySummaryGroups(
+        fixable=parts(fixable, muted=False),
+        total=parts(total, muted=True),
+    )
 
 
 def sum_severity_counts(counts: Iterable[dict[str, int]]) -> dict[str, int]:
@@ -602,6 +654,8 @@ class TrivyImage(BaseModel):
     """Number of vulnerabilities with a known fix, by lowercase severity, whatever the display threshold."""
     counts: str = ""
     """The `fixable: …; all: …` summary of the severity counts, empty when the scan is clean."""
+    counts_parts: SeveritySummaryGroups | None = None
+    """The severity counts as colored parts, `None` when the scan is clean."""
     below_threshold: str = ""
     """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
     below_threshold_count: int = 0
@@ -647,6 +701,8 @@ class TrivyReport(BaseModel):
     """Total number of vulnerabilities with a known fix, by lowercase severity, scanned images deduplicated."""
     counts: str = ""
     """The `fixable: …; all: …` summary of the total severity counts, empty when the scan is clean."""
+    counts_parts: SeveritySummaryGroups | None = None
+    """The total severity counts as colored parts, `None` when the scan is clean."""
     below_threshold_total: int = 0
     """Total number of vulnerabilities below the display threshold across the distinct scanned images."""
     scan_errors: int = 0
@@ -672,6 +728,8 @@ class TrivyPublishedImage(BaseModel):
     """Number of vulnerabilities with a known fix, by lowercase severity, whatever the display threshold."""
     counts: str = ""
     """The `fixable: …; all: …` summary of the severity counts, empty when the scan is clean."""
+    counts_parts: SeveritySummaryGroups | None = None
+    """The severity counts as colored parts, `None` when the scan is clean."""
     below_threshold: str = ""
     """Counts of the vulnerabilities below the severity threshold (`3 high, 12 medium`), empty when none."""
     below_threshold_count: int = 0
@@ -710,6 +768,8 @@ class TrivyPublishedReport(BaseModel):
     """Total number of vulnerabilities with a known fix, by lowercase severity, scanned digests deduplicated."""
     counts: str = ""
     """The `fixable: …; all: …` summary of the total severity counts, empty when the scan is clean."""
+    counts_parts: SeveritySummaryGroups | None = None
+    """The total severity counts as colored parts, `None` when the scan is clean."""
     below_threshold_total: int = 0
     """Total number of vulnerabilities below the display threshold across the distinct scanned digests."""
     scan_errors: int = 0
@@ -1134,12 +1194,14 @@ async def scan_image(
     vulnerabilities.sort(key=_trivy_image_vulnerability_sort_key)
     below_threshold_vulnerabilities.sort(key=_trivy_image_vulnerability_sort_key)
     below_threshold = ", ".join(f"{number} {name}" for name, number in sorted_severity_counts(below_counts))
+    counts = format_image_severity_counts(fixable_counts, severity_counts)
     return TrivyImage(
         image=image,
         critical_count=len(vulnerabilities),
         severity_counts=severity_counts,
         fixable_counts=fixable_counts,
-        counts=format_image_severity_counts(fixable_counts, severity_counts),
+        counts=counts,
+        counts_parts=severity_summary_parts(fixable_counts, severity_counts) if counts else None,
         below_threshold=below_threshold,
         below_threshold_count=sum(below_counts.values()),
         vulnerabilities=vulnerabilities,
@@ -1305,6 +1367,7 @@ async def trivy_images(
     critical_total = sum(result.critical_count for result in scanned)
     severity_total = sum_severity_counts(result.severity_counts for result in scanned)
     fixable_total = sum_severity_counts(result.fixable_counts for result in scanned)
+    counts = format_image_severity_counts(fixable_total, severity_total)
     report = TrivyReport(
         branch=branch,
         applications=applications_report,
@@ -1312,7 +1375,8 @@ async def trivy_images(
         critical_total=critical_total,
         severity_total=severity_total,
         fixable_total=fixable_total,
-        counts=format_image_severity_counts(fixable_total, severity_total),
+        counts=counts,
+        counts_parts=severity_summary_parts(fixable_total, severity_total) if counts else None,
         below_threshold_total=sum(result.below_threshold_count for result in scanned),
         scan_errors=scan_errors,
     )
@@ -1632,6 +1696,7 @@ async def trivy_published_images(
                 severity_counts=result.severity_counts,
                 fixable_counts=result.fixable_counts,
                 counts=result.counts,
+                counts_parts=result.counts_parts,
                 below_threshold=result.below_threshold,
                 below_threshold_count=result.below_threshold_count,
                 vulnerabilities=result.vulnerabilities,
@@ -1657,6 +1722,7 @@ async def trivy_published_images(
     critical_total = sum(result.critical_count for result in scanned)
     severity_total = sum_severity_counts(result.severity_counts for result in scanned)
     fixable_total = sum_severity_counts(result.fixable_counts for result in scanned)
+    counts = format_image_severity_counts(fixable_total, severity_total)
     report = TrivyPublishedReport(
         branch=branch,
         images=images,
@@ -1665,7 +1731,8 @@ async def trivy_published_images(
         critical_total=critical_total,
         severity_total=severity_total,
         fixable_total=fixable_total,
-        counts=format_image_severity_counts(fixable_total, severity_total),
+        counts=counts,
+        counts_parts=severity_summary_parts(fixable_total, severity_total) if counts else None,
         below_threshold_total=sum(result.below_threshold_count for result in scanned),
         scan_errors=scan_errors,
     )

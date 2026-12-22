@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-22
+
+### Changed
+
+- **Audit**: The `fixable: …; all: …` severity counts of the `trivy-images-<branch>` summary and detail pages, and of the `trivy-published-<branch>` pages and version lines, are now colored by severity like on the transversal dashboard (the `all` group dimmed), instead of being displayed as one gray text.
+
 ## 2026-12-18
 
 ### Added

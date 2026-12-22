@@ -12,6 +12,9 @@
     color: #800;
     font-weight: bold;
   }
+  .audit-muted {
+    opacity: 50%;
+  }
   .audit-fixed-in {
     font-size: 0.9em;
     opacity: 0.8;
@@ -20,7 +23,33 @@
     font-size: 0.85em;
     opacity: 0.7;
   }
+  .audit-counts {
+    font-size: 0.85em;
+    color: #6a737d;
+  }
 </style>
+<!---->
+{% macro colored_counts(counts_parts) %}
+<!---->
+{% if counts_parts['fixable'] %}fixable:
+<!---->
+{% for part in counts_parts['fixable'] %}
+<!---->
+<span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% else %};{% endif %}
+<!---->
+{% endfor %}
+<!---->
+{% endif %}
+<!---->
+all:
+<!---->
+{% for part in counts_parts['total'] %}
+<!---->
+<span class="{{ part['css_class'] }}">{{ part['text'] }}</span>{% if not loop.last %},{% endif %}
+<!---->
+{% endfor %}
+<!---->
+{% endmacro %}
 <!---->
 {% macro vulnerability_list(vulnerabilities) %}
 <ul>
@@ -62,8 +91,8 @@
 <p>
   <span class="audit-severity-critical">[{{ renderer_data['critical_count'] }} critical]</span>
   <!---->
-  {% if renderer_data['counts'] %}
-  <small class="audit-image-count">({{ renderer_data['counts'] }})</small>
+  {% if renderer_data['counts_parts'] %}
+  <small class="audit-counts">({{ colored_counts(renderer_data['counts_parts']) }})</small>
   {% elif renderer_data['below_threshold'] %}
   <small class="audit-image-count"
     >({{ renderer_data['below_threshold'] }} below the display threshold)</small
