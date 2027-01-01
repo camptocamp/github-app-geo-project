@@ -1,5 +1,11 @@
 # Changelog
 
+## 2027-01-01
+
+### Fixed
+
+- The `pull-request-links` job (and any job validating a cached GitHub response) no longer fails with `ValidationError: Invalid JSON: trailing characters` when the response body cached in Redis had duplicated stream chunks: `githubkit` is updated to 0.18.2 with hishel v2, whose storage reads back the chunk count recorded at write time instead of the Redis list length. The custom storage that ignored timeout errors on close is dropped, `githubkit` now keeps the externally managed Redis client unclosed since 0.18.2. The Redis key prefix of the cache moves to `githubkit2-`, as hishel v2 uses another data type for the index keys that hishel 1.4 wrote.
+
 ## 2026-12-22
 
 ### Changed
