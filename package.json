@@ -4,9 +4,9 @@
   "description": "",
   "author": "",
   "dependencies": {
-    "@jamietanna/renovate-graph": "0.46.0",
+    "@jamietanna/renovate-graph": "0.47.0",
     "@octokit/plugin-paginate-rest": "16.0.0",
-    "@octokit/app": "16.1.4",
-    "octokit": "5.0.5"
+    "@octokit/app": "16.1.5",
+    "octokit": "5.0.7"
   }
 }
