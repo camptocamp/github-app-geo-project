@@ -174,7 +174,10 @@ async def get_github_application(application_name: str) -> GithubApplication:
                 password=settings.redis.password,
                 **(settings.redis.options or {}),  # type: ignore[arg-type]
             ),
-            prefix="githubkit-",
+            # hishel 2 stores the index of a cache key as a sorted set under the same
+            # key name that hishel 1 used as a set: reading the entries left by 1.4
+            # would raise WRONGTYPE until they expire, so use a fresh prefix.
+            prefix="githubkit2-",
         )
         if settings.redis.host
         else None
