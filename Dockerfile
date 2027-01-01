@@ -183,7 +183,7 @@ RUN case "$(uname -m)" in \
 # The image is built for `linux/amd64` (the worker pods architecture); the amd64
 # checksum is the only one pinned.
 SHELL ["/bin/bash", "-o", "pipefail", "-cux"]
-ARG HELM_VERSION=v4.3.2
+ARG HELM_VERSION=v4.3.3
 # renovate: datasource=github-release-attachments depName=helm/helm packageName=helm/helm
 ARG HELM_SHA256=d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
 RUN curl --location --fail --silent --show-error \
@@ -211,9 +211,9 @@ RUN curl --location --fail --silent --show-error \
     && mkdir --parents /var/www/.cache/trivy \
     && chown --recursive 33:33 /var/www/.cache
 
-ARG COSIGN_VERSION=v3.1.5
+ARG COSIGN_VERSION=v3.1.7
 # renovate: datasource=github-release-attachments depName=sigstore/cosign packageName=sigstore/cosign
-ARG COSIGN_SHA256=912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6
+ARG COSIGN_SHA256=51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe
 RUN curl --location --fail --silent --show-error \
         --output=/tmp/cosign \
         "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
