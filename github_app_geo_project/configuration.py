@@ -11,7 +11,6 @@ from typing import Any, NamedTuple, cast
 import githubkit.cache
 import githubkit.exception
 import githubkit_schemas.latest.models
-import hishel
 import jsonmerge
 import redis.asyncio.client
 import redis.exceptions
@@ -55,21 +54,6 @@ while [True for p in APPLICATION_CONFIGURATION.get("profiles", {}).values() if "
 _LOGGER.debug("Configuration loaded: %s", APPLICATION_CONFIGURATION)
 
 
-class _SafeAsyncRedisStorage(hishel.AsyncRedisStorage):
-    """AsyncRedisStorage that ignores TimeoutError on close.
-
-    githubkit creates a new AsyncRedisStorage per API call, and each tries to close
-    the shared Redis client. A slow redis connection close must not crash the caller.
-    """
-
-    async def close(self) -> None:
-        """Close the storage, ignoring Redis timeout errors."""
-        try:
-            await super().close()
-        except redis.exceptions.TimeoutError:
-            _LOGGER.warning("Redis close timeout ignored", exc_info=True)
-
-
 class _SafeAsyncRedisCache(githubkit.cache.AsyncRedisCache):
     """AsyncRedisCache that degrades to a cache miss on Redis errors.
 
@@ -94,18 +78,15 @@ class _SafeAsyncRedisCache(githubkit.cache.AsyncRedisCache):
 
 
 class SafeRedisCacheStrategy(githubkit.cache.AsyncRedisCacheStrategy):
-    """AsyncRedisCacheStrategy that uses _SafeAsyncRedisStorage."""
+    """AsyncRedisCacheStrategy that uses _SafeAsyncRedisCache for the tokens.
+
+    The hishel response storage comes from githubkit, with `keep_unclosed` enabled by
+    default since githubkit 0.18, so the shared Redis client is never closed by a storage.
+    """
 
     async def get_async_cache_storage(self) -> githubkit.cache.AsyncRedisCache:
         """Get an async cache storage that ignores Redis errors."""
         return _SafeAsyncRedisCache(self.client, self.prefix)
-
-    async def get_async_hishel_storage(self) -> hishel.AsyncBaseStorage:
-        """Get an async hishel storage that ignores timeout errors on close."""
-        return _SafeAsyncRedisStorage(
-            client=self.client,
-            key_prefix=self.prefix or "hishel",
-        )
 
 
 class GithubApplication(NamedTuple):
